@@ -13,3 +13,6 @@ graphify-out
 /archived_scan.zip
 /cv-metrology-installation.zip
 /calib/setups/
+
+/calib/web_settings.json
+/.openai/

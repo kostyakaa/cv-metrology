@@ -630,12 +630,14 @@ class Survey:
     def center_and_record(self):
         self.record(*self.center_on())
 
-    @staticmethod
-    def check_marker_position(marker_id, predicted, measured):
+    def check_marker_position(self, marker_id, predicted, measured, limit=None):
+        if limit is None:
+            limit = 2. if getattr(self, '_survey_refresh', False) else .5
         delta = np.asarray(measured) - predicted
-        if not np.isfinite(delta).all() or np.linalg.norm(delta) > .5:
+        if not np.isfinite(delta).all() or np.linalg.norm(delta) > limit:
             raise Abort(f"ID{marker_id}: расхождение с раскладкой {fmt_move(delta)} мм "
-                        "(предел 0.5 мм). Проверьте привязку, повторное подключение и положение меток.")
+                        f"(предел {limit:g} мм). Для обновления геометрии выполните r; "
+                        "при большом сдвиге проверьте привязку и положение меток.")
 
     def verify_direction(self, marker_id, direction):
         """Пробный ход в сторону цели, пока видна текущая метка: картинка должна сдвинуться так, как предсказывает
@@ -690,8 +692,11 @@ class Survey:
             raise Abort(f"ID{marker_id} нет там, где она была записана - метку сдвинули или станок потерял шаги. "
                         f"Подведите камеру вручную и m")
         observed = self.position() + np.linalg.solve(self.A, self.target - marker['center'])
-        self.check_marker_position(marker_id, target, observed)
-        return self.center_on(marker_id)
+        # This is a linear prediction from a short central probe, still far from the image centre.
+        self.check_marker_position(marker_id, target, observed, limit=2.)
+        result = self.center_on(marker_id)
+        self.check_marker_position(marker_id, target, result[1])
+        return result
 
     def explore_leg(self, here_id, direction):
         """Ход по указанному человеком направлению на --span, поиск новой метки, наведение на неё."""
@@ -738,13 +743,16 @@ class Survey:
             raise Abort("сначала отладка осей (k)")
         previous_markers, previous_closure = self.markers, self.closure
         self.markers = previous_markers.copy()
+        self._survey_refresh = True
         try:
-            return self._collect_survey(max_closure)
+            return self._collect_survey(.5 if max_closure is None else max_closure)
         except BaseException:
             # A rejected or interrupted pass must not become the anchor for later travel.
             self.markers, self.closure = previous_markers, previous_closure
             self.last_centered = None
             raise
+        finally:
+            self._survey_refresh = False
 
     def _collect_survey(self, max_closure):
         start, pos = self.center_on()

@@ -404,6 +404,8 @@ class HeightTool(Survey):
                             "Восстановите настройки профиля или измерьте ход на ChArUco заново.")
         super().calibrate_axes()
         self.check_motion()
+        # k establishes a new session anchor after the physical probe and its return.
+        self.markers, self.closure = {}, None
         self.center_and_record()
 
     def check_motion(self):

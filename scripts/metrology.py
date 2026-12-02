@@ -149,7 +149,12 @@ def command(action, setup, path=None, square='', focus=''):
 
 
 if __name__ == '__main__':
-    from metrology_tui import MetrologyApp
-    MetrologyApp(active_setup()).run()
+    if '--console' in sys.argv:
+        from metrology_tui import MetrologyApp
+        MetrologyApp(active_setup()).run()
+    else:
+        sys.path.insert(0, str(ROOT))
+        from webapp.server import run
+        run()
 
 

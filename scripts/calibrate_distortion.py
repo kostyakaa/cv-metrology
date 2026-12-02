@@ -104,11 +104,13 @@ def covered_cells(points, size):
 
 
 class Capture:
-    def __init__(self, cap, args, board, detector):
+    def __init__(self, cap, args, board, detector, ui=None):
         self.cap, self.args, self.board, self.detector = cap, args, board, detector
         self.win = "calibrate - захват доски"
-        cv2.namedWindow(self.win, cv2.WINDOW_NORMAL)
-        add_zoom_trackbar(self.win)
+        self.ui = ui
+        if ui is None:
+            cv2.namedWindow(self.win, cv2.WINDOW_NORMAL)
+            add_zoom_trackbar(self.win)
         self.views, self.offsets, self.names, self.all_pts = [], [], [], []
         self.frames_dir, self.size, self.grbl, self.grbl_settings = None, None, None, {}
 
@@ -145,6 +147,8 @@ class Capture:
         return draw_texts(vis, texts)
 
     def show(self, vis):
+        if self.ui is not None:
+            return self.ui.show(vis)
         show_scaled(self.win, vis, get_zoom(self.win))
         return cv2.waitKey(1) & 0xFF
 
@@ -154,6 +158,8 @@ class Capture:
         return self.show(self.render(frame, det, scale, [msg, "ESC - стоп"])) == 27
 
     def confirm(self, msg):
+        if self.ui is not None:
+            return self.ui.confirm(msg, lambda: self.tick(msg))
         print(msg + "   [y] да / [n] нет")
         while True:
             frame = read_frame(self.cap)
@@ -245,6 +251,8 @@ class Capture:
             print(f"GRBL: {e} - съёмка сеткой прервана")
 
     def run(self):
+        if self.ui is not None:
+            return self.ui.capture_loop(self)
         print("g - авто-съёмка станком, c - кадр вручную (наклоны), q - закончить и посчитать, ESC - выход")
         while True:
             frame = read_frame(self.cap)
@@ -260,9 +268,11 @@ class Capture:
                 return True
 
     def close(self):
-        cv2.destroyWindow(self.win)
+        if self.ui is None:
+            cv2.destroyWindow(self.win)
         if self.grbl is not None:
             self.grbl.close()
+            self.grbl = None
 
 
 def views_from_dir(frames_dir, args, board, detector, offsets_by_name):
@@ -479,7 +489,7 @@ def live_undistort(cap, K, D, image_size, model):
     cv2.destroyWindow(win)
 
 
-def main():
+def main(argv=None, ui=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--camera", type=int, default=0)
     ap.add_argument("--width", type=int, default=None)
@@ -508,7 +518,7 @@ def main():
                     help="Измеренный средний шаг клетки печатной доски, мм")
     ap.add_argument("--board-above-table", type=float, help="Измеренная высота рисунка лежащей доски над столом, мм")
     ap.add_argument("--pixel-size-um", type=float, default=None, help="размер пикселя сенсора, мкм (для f в мм)")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     model = "fisheye" if args.fisheye else ("pinhole_rational" if args.rational else "pinhole")
 
@@ -532,7 +542,8 @@ def main():
             print(f"Фокус {focus} (как при калибровке)")
         live_undistort(cap, K, D, size, data["model"])
         cap.release()
-        cv2.destroyAllWindows()
+        if ui is None and cap is not None:
+            cv2.destroyAllWindows()
         return
 
     def measured_board(params):
@@ -563,7 +574,7 @@ def main():
         except ValueError as exc:
             cap.release()
             raise SystemExit(f"Перед съёмкой задайте ручной --focus. {exc}") from exc
-        capture = Capture(cap, args, board, cv2.aruco.CharucoDetector(board))
+        capture = Capture(cap, args, board, cv2.aruco.CharucoDetector(board), ui=ui)
         try:
             finished = capture.run()
         finally:
@@ -583,14 +594,16 @@ def main():
         if not finished:
             print("Калибровка отменена.")
             cap.release()
-            cv2.destroyAllWindows()
+            if ui is None and cap is not None:
+                cv2.destroyAllWindows()
             return
 
     if len(views) < 8:
         print(f"Слишком мало кадров ({len(views)}), нужно хотя бы 8, лучше 25+ (сетка станком + наклоны).")
         if cap is not None:
             cap.release()
-        cv2.destroyAllWindows()
+        if ui is None and cap is not None:
+            cv2.destroyAllWindows()
         return
     if all(o is not None for o in offsets):
         print("ВНИМАНИЕ: все кадры сняты только сдвигом без наклона - фокусное расстояние так не определяется "
@@ -639,9 +652,11 @@ def main():
     print(f"Калибровка сохранена: {calib_path}")
 
     if cap is not None:
-        live_undistort(cap, K, D, size, model)
+        if ui is None:
+            live_undistort(cap, K, D, size, model)
         cap.release()
-    cv2.destroyAllWindows()
+    if ui is None and cap is not None:
+        cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":

@@ -492,6 +492,47 @@ class PlaneScanner(HeightTool):
             self.handle_click(click)
 
 
+def mosaic_selection(meta, valid, owners, scale_field, u, v):
+    """Full-resolution mosaic pixel to plane/command XY, shared by desktop and web."""
+    origin = np.min(meta["polygon"], axis=0)
+    scale_grid = (meta.get("registration") or {}).get("scale_grid")
+    if not(0<=v<valid.shape[0] and 0<=u<valid.shape[1]) or not valid[v,u]:
+        return None
+    xy=origin+np.array([u,v])/meta['ppm']
+    command_xy = xy
+    if owners is not None:
+        record = meta['records'][int(owners[v,u])-1]
+        offset_mm = np.asarray(record['offset_mm'])
+        command_xy = xy-offset_mm
+        if scale_field is not None:
+            grid_xy = (xy-scale_grid['origin'])/scale_grid['spacing']
+            maps = grid_xy.astype(np.float32).reshape(1,1,2)
+            local_scale = float(cv2.remap(scale_field,maps,None,cv2.INTER_LINEAR)[0,0])
+            if abs(local_scale) <= .04:
+                # Undo the local change in projection scale about the source camera.
+                centre = np.asarray(record['position'])
+                command_xy = centre+(command_xy-centre)/(1+local_scale)
+    return xy, command_xy, (u, v)
+
+
+def navigate_mosaic(tool, image, valid, selected, ppm):
+    """Execute the desktop navigation sequence; callers must check session/quality."""
+    anchor = tool.mosaic_anchor()
+    if anchor is None:
+        raise Abort('Нет привязки к меткам: выполните подключение и проверку осей')
+    target = selected[1] + anchor
+    tool.check_target(target)
+    if tool.confirm(f'Camera to mosaic XY {selected[0].round(3).tolist()} '
+                    f'(machine X{target[0]:.2f} Y{target[1]:.2f})?'):
+        bc=tool.backlash_comp
+        tool.check_target(target-bc)
+        tool.move(*(target-tool.position()-bc),feed=min(tool.args.feed,600))
+        tool.move(bc,bc,feed=tool.args.slow_feed,check=False)
+        p=tool.position()
+        print(f'Положение GRBL после основного хода X{p[0]:.3f} Y{p[1]:.3f}')
+        tool.refine_mosaic_target(image, valid, selected[2], ppm)
+
+
 def view(folder, tool=None):
     folder, meta = load_mosaic(folder)
     image=cv2.imread(str(folder/'mosaic.png'))
@@ -531,23 +572,11 @@ def view(folder, tool=None):
         select_pixel(u, v)
 
     def select_pixel(u, v):
-        if not(0<=v<valid.shape[0] and 0<=u<valid.shape[1]) or not valid[v,u]:
+        point = mosaic_selection(meta, valid, owners, scale_field, u, v)
+        if point is None:
             selected.clear()
             return
-        xy=origin+np.array([u,v])/meta['ppm']
-        command_xy = xy
-        if owners is not None:
-            record = meta['records'][int(owners[v,u])-1]
-            offset_mm = np.asarray(record['offset_mm'])
-            command_xy = xy-offset_mm
-            if scale_field is not None:
-                grid_xy = (xy-scale_grid['origin'])/scale_grid['spacing']
-                maps = grid_xy.astype(np.float32).reshape(1,1,2)
-                local_scale = float(cv2.remap(scale_field,maps,None,cv2.INTER_LINEAR)[0,0])
-                if abs(local_scale) <= .04:
-                    # Undo the local change in projection scale about the source camera.
-                    centre = np.asarray(record['position'])
-                    command_xy = centre+(command_xy-centre)/(1+local_scale)
+        xy, command_xy, pixel = point
         selected[:] = [xy, command_xy, (u,v)]
         print(f'XY on plane: {xy.round(3)} mm | home-relative GRBL XY: {command_xy.round(3)} mm')
     cv2.setMouseCallback(name,click)
@@ -616,18 +645,8 @@ def view(folder, tool=None):
                 if anchor is None:
                     print('мозаика не привязана к станку: камеру на любую метку -> c -> k (-> h), снова v и g')
                     continue
-                target=selected[1]+anchor
                 try:
-                    tool.check_target(target)
-                    if tool.confirm(f'Camera to mosaic XY {selected[0].round(3).tolist()} '
-                                    f'(machine X{target[0]:.2f} Y{target[1]:.2f})?'):
-                        bc=tool.backlash_comp
-                        tool.check_target(target-bc)
-                        tool.move(*(target-tool.position()-bc),feed=min(tool.args.feed,600))
-                        tool.move(bc,bc,feed=tool.args.slow_feed,check=False)
-                        p=tool.position()
-                        print(f'Положение GRBL после основного хода X{p[0]:.3f} Y{p[1]:.3f}')
-                        tool.refine_mosaic_target(image, valid, selected[2], meta['ppm'])
+                    navigate_mosaic(tool, image, valid, selected, meta['ppm'])
                 except (Abort,GrblError) as e:
                     if tool.grbl:tool.grbl.cancel()
                     print(f'СТОП: {e}')
@@ -692,7 +711,7 @@ def apply_calibration_focus(cap, focus):
         raise Abort(str(exc)) from exc
 
 
-def main():
+def build_parser():
     ap=argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_survey_args(ap); add_height_args(ap)
     ap.add_argument('--focus-z-span', type=float, help='Диапазон подъёма от текущей позиции, мм')
@@ -711,6 +730,11 @@ def main():
     ap.add_argument('--view',type=str,help='показать сохранённый скан, без камеры и станка')
     ap.add_argument('--open',type=str,
                     help='открыть сохранённый скан "как после съёмки": клик/g ведут станок после c -> k -> h')
+    return ap
+
+
+def main():
+    ap = build_parser()
     args=ap.parse_args()
     if (args.auto or args.yes) and (args.trial or args.preflight or args.view or args.no_calib):
         ap.error('--auto/--yes предназначены для рабочего режима с калибровкой')

@@ -1,0 +1,8 @@
+{
+  "name": "cv-metrology-operator",
+  "private": true,
+  "scripts": {
+    "dev": "python scripts/web_preview.py",
+    "check": "node --check webapp/static/app.js"
+  }
+}

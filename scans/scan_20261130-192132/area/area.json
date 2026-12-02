@@ -1,0 +1,39 @@
+{
+  "seconds": 40.431743399996776,
+  "references": [
+    12,
+    30,
+    28,
+    32,
+    34
+  ],
+  "cell_mm": 0.5,
+  "xy_origin_command_mm": [
+    71.421,
+    -89.59100000000001
+  ],
+  "ref_position": [
+    119.921,
+    -43.591
+  ],
+  "area_mm": [
+    82.3,
+    77.9
+  ],
+  "area_margin": 7.0,
+  "table_reference": "плоскость меток (стола в кадре мало)",
+  "normal": [
+    7.646546434923913e-05,
+    -0.009564175991398027,
+    0.9999542592992133
+  ],
+  "distance": 83.63479661312687,
+  "view_selection": "diverse",
+  "map_views": 0,
+  "agreement_mm": 0.35,
+  "cells": 36075,
+  "observed": 10253,
+  "confirmed": 1802,
+  "conflicting": 173,
+  "requested_perimeter_band_coverage": 0.0
+}

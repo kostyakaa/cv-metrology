@@ -252,6 +252,28 @@ class WorkflowTests(unittest.TestCase):
             tool.record(3, approach + [1.7, 0.])
         np.testing.assert_array_equal(tool.markers[3], target)
 
+    def test_approach_error_can_be_corrected_before_layout_validation(self):
+        tool = bare_tool(A=np.eye(2)*13, target=np.zeros(2), size=(1920,1080))
+        tool.require_grbl = Mock()
+        tool.position = Mock(side_effect=[np.zeros(2), np.array([8., 0.])])
+        tool.expected = lambda: {1: np.array([20., 0.])}
+        tool.travel_to_point = Mock()
+        tool.measure = lambda mid: {'center': np.array([-12.8*13, 0.])}
+        tool.center_on = Mock(return_value=(1, np.array([20.01, 0.])))
+        mid, measured = tool.travel_to(1)
+        self.assertEqual(mid, 1)
+        np.testing.assert_allclose(measured, [20.01, 0])
+
+    def test_refresh_allows_small_layout_change_but_rejects_ten_mm(self):
+        tool = bare_tool()
+        tool._survey_refresh = True
+        tool.check_marker_position(1, np.zeros(2), [.81, .27])
+        with self.assertRaises(Abort):
+            tool.check_marker_position(1, np.zeros(2), [10.3, 0.])
+        tool._survey_refresh = False
+        with self.assertRaises(Abort):
+            tool.check_marker_position(1, np.zeros(2), [.81, .27])
+
     def test_trial_mosaic_reopened_for_inspection(self):
         tool = bare_tool(mosaic_folder=Path('trial'), mosaic_meta={'trial':True},args=Mock(trial=False))
         with patch('scan_plane.view') as display:

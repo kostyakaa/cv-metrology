@@ -150,7 +150,7 @@ class MetrologyApp(App):
         try:
             profile = json.loads((self.setup / config['optics']).read_text(encoding='utf-8'))
             w, h = profile['image_size']
-            mode = f"{w} × {h}   Фокус {profile['mode']['focus']}"
+            mode = f"{w} × {h}   Фокус {profile['mode']['focus']}\n{Path(config['optics']).name}"
         except (KeyError, OSError, ValueError) as exc:
             mode = f'Проверьте профиль оптики в настройках: {exc}'
         self.query_one('#profile', Static).update(
