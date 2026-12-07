@@ -11,6 +11,7 @@ import numpy as np
 from . import ROOT
 from common.registration import navigation_quality
 from scan_plane import load_mosaic, mosaic_selection
+from z.plot_3d_npz import knn_height_mask
 
 DATA_ROOTS = {'scans', 'mosaics', 'calib', 'bench', 'artifacts'}
 
@@ -192,7 +193,12 @@ def grid_payload(path):
     state[(a['votes'] >= 2) & ~a['confirmed']] = 2
     state[a['filled']] = 3
     state[a['confirmed']] = 4
-    return clean(dict(z=a['height'], model=a['model'], state=state, origin=a['origin'], pitch=a['pitch']))
+    kept = knn_height_mask(a['height'], a['confirmed'], a['pitch'])
+    state_3d = np.where(kept | (state == 3), state, 0)
+    confirmed_3d = a['height'][state_3d == 4]
+    limits_3d = [confirmed_3d.min(), confirmed_3d.max()] if confirmed_3d.size else [None, None]
+    return clean(dict(z=a['height'], model=a['model'], state=state, state_3d=state_3d,
+                      limits_3d=limits_3d, origin=a['origin'], pitch=a['pitch']))
 
 
 def area_csv(path):

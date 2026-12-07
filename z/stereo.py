@@ -136,12 +136,49 @@ def plane_homography(K, O, n, d):
     return K @ (np.eye(3) - np.outer(O, n) / d) @ np.linalg.inv(K)
 
 
+CENSUS_WEIGHT = 0.25
+_CENSUS_NEIGHBORS = tuple((y, x) for y in range(3) for x in range(3) if (y, x) != (1, 1))
+_HAMMING = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
+
+
+def _census_bits(img):
+    """Восемь сравнений с центром 3×3 для каждого пикселя с полным окном."""
+    hh, ww = img.shape
+    center = img[1:-1, 1:-1]
+    for y, x in _CENSUS_NEIGHBORS:
+        yield img[y:y + hh - 2, x:x + ww - 2] < center
+
+
+def _census_codes(img):
+    padded = np.pad(img, 1, mode="symmetric")
+    codes = np.zeros(img.shape, np.uint8)
+    for bit in _census_bits(padded):
+        codes <<= 1
+        codes |= bit
+    return codes
+
+
+def _blend_match(zncc, mismatch_fraction):
+    """Общая шкала [-1, 1]. Census = 1 − 2 × доля несовпавших битов."""
+    return (1 - CENSUS_WEIGHT) * np.clip(zncc, -1, 1) + CENSUS_WEIGHT * (
+        1 - 2 * np.clip(mismatch_fraction, 0, 1))
+
+
+def _template_match(roi, tpl, template_bits):
+    zncc = cv2.matchTemplate(roi, tpl, cv2.TM_CCOEFF_NORMED)
+    distance = np.zeros_like(zncc)
+    # Сумма квадратов разностей бинарных плоскостей равна расстоянию Хэмминга.
+    for bits, target in zip(_census_bits(roi), template_bits):
+        distance += cv2.matchTemplate(bits.astype(np.float32), target, cv2.TM_SQDIFF)
+    return _blend_match(zncc, distance / (len(_CENSUS_NEIGHBORS) * template_bits[0].size))
+
+
 # ---------- плотная карта: перебор плоскостей, параллельных опорной
 def plane_sweep(ref, others, Os, K, n, d0, heights, ref_valid=None, others_valid=None, win=9, min_std=2.0,
                 min_score=0.5, min_views=2, tick=None, workers=None, strip=None,
                 peak_margin=0., texture_ratio=0.):
     """Для каждого пикселя опорного кадра - высота h над плоскостью n·X = d0, при которой остальные кадры,
-    перенесённые через плоскость n·X = d0 - h, лучше всего совпадают с опорным (средняя ZNCC в окне win).
+    перенесённые через плоскость n·X = d0 - h, лучше всего совпадают с опорным по оценке ZNCC + Census.
     Возвращает (карта высот с NaN где не определилась, лучшая корреляция, маска достоверных).
     workers - потоков (по умолчанию min(ядер, 8)), strip - строк в полосе (по умолчанию кадр / workers).
     tick(i, n) вызывается из вызывающего потока; True - прервать (SweepAborted)."""
@@ -179,6 +216,9 @@ def plane_sweep(ref, others, Os, K, n, d0, heights, ref_valid=None, others_valid
     if ref_valid is not None:
         texture &= cv2.erode(ref_valid.astype(np.uint8), np.ones((win, win), np.uint8)) > 0
     inv_sd = (1 / np.sqrt(np.maximum(vr, var_floor))).astype(np.float32)
+    ref_census = _census_codes(ref)
+    # Дескриптор добавляет по одному пикселю с каждой стороны окна агрегации.
+    census_window = (win - 2, win - 2)
     # Маска "окно целиком в данных" не зависит от уровня высоты - эрозия один раз на кадр, на уровне только
     # перенос (uint8, ближайший сосед; для переноса это то же, что box(перенесённая маска) == 1).
     kernel = np.ones((win, win), np.uint8)
@@ -255,7 +295,10 @@ def plane_sweep(ref, others, Os, K, n, d0, heights, ref_valid=None, others_valid
                 np.subtract(brw, t2, out=t2)
                 np.multiply(t2, isd_s, out=t2)
                 np.divide(t2, t1, out=t2)
-                np.clip(t2, -1, 1, out=t2)
+                hamming = _HAMMING[ref_census[a:b] ^ _census_codes(w)]
+                mismatch = cv2.boxFilter(hamming, cv2.CV_32F, census_window,
+                                         borderType=cv2.BORDER_REFLECT) / len(_CENSUS_NEIGHBORS)
+                t2[:] = _blend_match(t2, mismatch)
                 cv2.add(acc, t2, dst=acc, mask=ok)
                 cv2.add(cnt, 1, dst=cnt, mask=ok)
                 if support is not None:
@@ -403,7 +446,7 @@ def refine_point(ref, others, Os, K, n, d0, x, h_lo, h_hi, patch=31, step=0.01, 
                  ref_valid=None, robust=False, texture_ratio=.045, others_valid=None,
                  inspect_secondary_peak=False):
     """Высота точки x (пиксель опорного кадра) над плоскостью n·X = d0: шаблон вокруг x ищется в каждом кадре
-    вдоль её эпиполярной линии (только высоты h_lo..h_hi), корреляции всех кадров складываются по высоте.
+    вдоль её эпиполярной линии (только высоты h_lo..h_hi), оценки ZNCC + Census складываются по высоте.
     Возвращает dict: h, score, X (3D), h_views (по каждому кадру отдельно), sigma; либо {'error': ...}."""
     r = patch // 2
     xi, yi = int(round(x[0])), int(round(x[1]))
@@ -414,6 +457,9 @@ def refine_point(ref, others, Os, K, n, d0, x, h_lo, h_hi, patch=31, step=0.01, 
         return {"error": "слишком близко к краю кадра"}
     if tpl.std() < min_std:
         return {"error": "в точке нет текстуры (однотонно) - высоту не по чему мерить"}
+    if min(tpl.shape) < 3:
+        return {"error": "нужно окно не меньше 3×3 для Census"}
+    template_bits = [bits.astype(np.float32) for bits in _census_bits(tpl)]
     if robust and texture_ratio:
         gx, gy = (cv2.Sobel(tpl,cv2.CV_32F,dx,dy,scale=.125) for dx,dy in ((1,0),(0,1)))
         xx, yy, xy = np.mean(gx*gx), np.mean(gy*gy), np.mean(gx*gy)
@@ -438,7 +484,7 @@ def refine_point(ref, others, Os, K, n, d0, x, h_lo, h_hi, patch=31, step=0.01, 
         if x1 - x0 < patch + 2 or y1 - y0 < patch + 2:
             continue
         roi = img[y0:y1, x0:x1].astype(np.float32)
-        R = cv2.matchTemplate(roi, tpl, cv2.TM_CCOEFF_NORMED)
+        R = _template_match(roi, tpl, template_bits)
         s = _sample(R, p - np.array([x0 + r, y0 + r]))
         if others_valid is not None:
             centre_ok = cv2.erode(others_valid[view_index][y0:y1, x0:x1].astype(np.uint8),

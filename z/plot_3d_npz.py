@@ -10,6 +10,31 @@ import argparse
 from pathlib import Path
 
 import numpy as np
+from scipy.spatial import cKDTree
+
+
+def knn_height_mask(height, confirmed, cell, k=6, factor=3.0):
+    """Keep XYZ samples near the confirmed surface, using its typical neighbour distance."""
+    finite = np.isfinite(height)
+    anchors = confirmed & finite
+    if k == 0 or anchors.sum() <= k:
+        return finite
+
+    def points(mask):
+        y, x = np.nonzero(mask)
+        return np.column_stack((x * cell, y * cell, height[mask]))
+
+    confirmed_points = points(anchors)
+    tree = cKDTree(confirmed_points)
+    distances = tree.query(confirmed_points, k=k + 1)[0][:, 1:].mean(axis=1)
+    threshold = factor * np.median(distances)
+    kept = anchors.copy()
+    kept[anchors] = distances <= threshold
+    uncertain = finite & ~anchors
+    if uncertain.any() and kept.sum() >= k:
+        supported = cKDTree(points(kept)).query(points(uncertain), k=k)[0]
+        kept[uncertain] = supported.mean(axis=1) <= threshold
+    return kept
 
 
 def make_triangles(height, allowed, max_z_jump):
@@ -43,9 +68,13 @@ def main():
                         help="Do not join adjacent samples with vertical difference greater than N mm (default: 3); use 0 to disable")
     parser.add_argument("--z-exaggeration", type=float, default=1.0,
                         help="Vertical exaggeration for visualisation only (default: 1)")
+    parser.add_argument("--knn-k", type=int, default=6,
+                        help="XYZ neighbours for outlier filtering (default: 6; 0 disables filtering)")
     args = parser.parse_args()
     if args.z_exaggeration <= 0 or args.max_z_jump < 0:
         parser.error("--z-exaggeration must be positive and --max-z-jump non-negative")
+    if args.knn_k != 0 and args.knn_k < 2:
+        parser.error("--knn-k must be 0 or at least 2")
     if args.npz.is_dir():
         args.npz = args.npz / 'area' / 'area.npz'
     if not args.npz.is_file():
@@ -74,13 +103,15 @@ def main():
         parser.error("Height and confirmed grids must be 2D and have the same shape")
     if len(origin) != 2 or not np.all(np.isfinite(origin)) or not np.isfinite(cell) or cell <= 0:
         parser.error("Invalid xy_origin or cell_mm")
+    valid = np.isfinite(height)
     if args.mode == "confirmed":
-        valid = np.isfinite(height) & confirmed
-    else:
-        valid = np.isfinite(height)
+        valid &= confirmed
+    knn = knn_height_mask(raw_height, confirmed, cell, k=args.knn_k)
+    rejected = valid & np.isfinite(raw_height) & ~knn
+    valid &= ~rejected
+    if not valid.any():
+        parser.error("No valid samples to display")
     triangles = make_triangles(height, valid, args.max_z_jump or None)
-    if len(triangles) == 0:
-        parser.error("No adjacent valid samples could form a surface. Try --mode measured or --max-z-jump 0")
 
     import matplotlib
     if not args.show:
@@ -110,6 +141,11 @@ def main():
     ax = fig.add_subplot(111, projection="3d")
     mesh = Poly3DCollection(vertices, facecolors=facecolors, edgecolors="none", linewidths=0, alpha=1.0)
     ax.add_collection3d(mesh)
+    isolated = valid.ravel().copy()
+    isolated[triangles.ravel()] = False
+    if isolated.any():
+        ax.scatter(x[isolated], y[isolated], z[isolated], c=z[isolated], cmap=cmap, norm=norm,
+                   s=6, linewidths=0, depthshade=False)
     x0, x1 = float(x.min()), float(x.max())
     y0, y1 = float(y.min()), float(y.max())
     z0, z1 = float(finite_values.min()), float(finite_values.max())
@@ -130,6 +166,8 @@ def main():
     fig.savefig(out, dpi=150, bbox_inches="tight")
     print(f"NPZ: {args.npz}")
     print(f"Режим: {args.mode}; исходных ячеек: {height.size}; показано точек: {valid.sum()}; треугольников: {len(triangles)}")
+    print(f"kNN: исключено подтверждённых {np.count_nonzero(rejected & confirmed)}, "
+          f"спорных или одиночных {np.count_nonzero(rejected & ~confirmed)}")
     print(f"Картинка: {out}")
     print("Высоты не пересчитывались. Пропуски не заполнялись.")
     if args.show:
