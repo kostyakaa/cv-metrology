@@ -63,7 +63,7 @@ def pair_search(cap, pair, levels):
     return z,score,uniqueness,small,available,textured
 
 
-def verify_pair(cap, pair, z, sample_xy=None, return_xy=False):
+def verify_pair(cap, pair, z, sample_xy=None, return_xy=False, *, tracking_window=11):
     """Measure a 2D subpixel match locally, including transverse and reverse-flow residuals."""
     a,b = pair
     finite = np.isfinite(z)
@@ -73,7 +73,7 @@ def verify_pair(cap, pair, z, sample_xy=None, return_xy=False):
     xy = cap.xy if sample_xy is None else sample_xy
     xyz = cap.world(xy[finite],z[finite])
     pa,pb = [cap.project(v,xyz).astype(np.float32).reshape(-1,1,2) for v in pair]
-    lk = dict(winSize=(11,11),maxLevel=0,flags=cv2.OPTFLOW_USE_INITIAL_FLOW,
+    lk = dict(winSize=(tracking_window,tracking_window),maxLevel=0,flags=cv2.OPTFLOW_USE_INITIAL_FLOW,
               criteria=(cv2.TERM_CRITERIA_COUNT|cv2.TERM_CRITERIA_EPS,24,.005))
     target,ok,_ = cv2.calcOpticalFlowPyrLK(cap.images[a],cap.images[b],pa,pb.copy(),**lk)
     reverse,ok2,_ = cv2.calcOpticalFlowPyrLK(cap.images[b],cap.images[a],target,pa.copy(),**lk)

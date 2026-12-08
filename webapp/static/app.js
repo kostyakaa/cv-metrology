@@ -1,8 +1,8 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const all = selector => [...document.querySelectorAll(selector)];
-const state = {key:'',client:crypto.randomUUID(),settings:{},archive:[],profiles:[],
-  view:'mosaic',result:null,loaded:{},image:null,grid:null,point:null,roi:[],roiMode:false,rulerMode:false,rulerStart:null,rulerHover:null,rulers:[],rulerSerial:0,rulerBusy:false,transform:{x:0,y:0,s:1},
+const state = {key:'',client:crypto.randomUUID(),settings:{},archive:[],sortNpz:false,profiles:[],
+  view:'mosaic',result:null,loaded:{},image:null,grid:null,partGrid:null,point:null,roi:[],roiMode:false,rulerMode:false,rulerStart:null,rulerHover:null,rulers:[],rulerSerial:0,rulerBusy:false,transform:{x:0,y:0,s:1},
   yaw:.65,pitch:.8,zoom3d:1,live:{mode:'offline'},lastResult:'',lastLog:0,online:true};
 const names = {mosaic:'Мозаика',scan:'Локальный скан',area:'Карта области',analysis:'Пересчёт',focus:'Проба Z'};
 const operations={starting:'Подготовка сессии',connect:'Подключение GRBL',axes:'Проверка осей и привязка',survey:'Обход меток',
@@ -56,39 +56,153 @@ function updateReport(){const r=state.result,box=$('report-content'),actions=$('
  actions.querySelectorAll('button').forEach(b=>b.disabled=state.live.mode!=='offline');
 }
 async function refreshArchive(){state.archive=await api('archive');renderSources();renderArchive();}
-function renderSources(){const select=$('source-select'),prior=select.value;select.replaceChildren();const viewKind=state.view==='mosaic'?['mosaic']:state.view==='3d'?['area']:['area','scan','analysis','focus'];const items=state.archive.filter(r=>viewKind.includes(r.kind));items.forEach(r=>{const op=el('option',r.id);op.value=r.id;op.dataset.kind=r.kind;select.append(op);});if(items.some(x=>x.id===prior))select.value=prior;if(state.result&&items.some(x=>x.id===state.result.id))select.value=state.result.id;$('archive-count').textContent=state.archive.length;}
-function renderArchive(){const q=$('archive-search').value.toLowerCase(),kind=$('archive-kind').value;const box=$('archive-list');box.replaceChildren();state.archive.filter(r=>(!kind||r.kind===kind)&&r.id.toLowerCase().includes(q)).forEach(r=>{const b=button('',async()=>{await loadResult(r.id,r.kind);$('archive-dialog').close();},'archive-row');const label=el('span',r.id.split('/').filter(Boolean).slice(-2).join(' / '));label.append(el('small',r.id));b.append(label,el('span',names[r.kind]));box.append(b);});if(!box.children.length)box.append(el('p','Результаты не найдены','muted'));}
-async function loadResult(id,kind){$('viewer-hint').textContent='Загрузка измерения…';const r=await api('result?'+query({id,kind}));state.result=r;state.loaded[kind==='mosaic'?'mosaic':'height']={id,kind};state.point=null;state.roi=[];state.roiMode=false;resetRuler();$('roi-controls').hidden=true;$('roi-info').textContent='';state.grid=null;state.image=null;
+function archiveOrder(items){
+ if(!state.sortNpz)return items;
+ const maps=items.filter(item=>item.kind==='area').sort((a,b)=>(b.added_at??0)-(a.added_at??0));
+ return [...maps,...items.filter(item=>item.kind!=='area')];
+}
+function renderSources(){const select=$('source-select'),prior=select.value;select.replaceChildren();const viewKind=state.view==='mosaic'?['mosaic']:state.view==='3d'?['area']:['area','scan','analysis','focus'];const items=archiveOrder(state.archive.filter(r=>viewKind.includes(r.kind)));$('source-select').parentElement.querySelector('[data-sort-npz]').hidden=state.view!=='height'&&state.view!=='3d';items.forEach(r=>{const op=el('option',r.label);op.value=r.id;op.dataset.kind=r.kind;select.append(op);});if(items.some(x=>x.id===prior))select.value=prior;if(state.result&&items.some(x=>x.id===state.result.id))select.value=state.result.id;$('archive-count').textContent=state.archive.length;}
+function renderArchive(){const q=$('archive-search').value.toLowerCase(),kind=$('archive-kind').value;const box=$('archive-list');box.replaceChildren();archiveOrder(state.archive.filter(r=>(!kind||r.kind===kind)&&r.id.toLowerCase().includes(q))).forEach(r=>{const b=button('',async()=>{await loadResult(r.id,r.kind);$('archive-dialog').close();},'archive-row');const label=el('span',r.id.split('/').filter(Boolean).slice(-2).join(' / '));label.append(el('small',r.id));b.append(label,el('span',names[r.kind]));box.append(b);});if(!box.children.length)box.append(el('p','Результаты не найдены','muted'));}
+async function loadResult(id,kind){$('viewer-hint').textContent='Загрузка измерения…';const r=await api('result?'+query({id,kind}));state.result=r;state.loaded[kind==='mosaic'?'mosaic':'height']={id,kind};state.point=null;state.roi=[];state.roiMode=false;resetRuler();$('roi-controls').hidden=true;$('roi-info').textContent='';state.grid=null;state.partGrid=null;$('layer-part-only').checked=false;state.image=null;
  if(kind==='area'){state.grid=await api('grid?'+query({id}));makeGridImage();}
  else if(r.image){state.image=await new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>resolve(img);img.onerror=()=>reject(Error('Не удалось загрузить изображение'));img.src=fileURL(r.image);});}
- const target=kind==='mosaic'?'mosaic':kind==='area'&&state.view==='3d'?'3d':'height';state.view=target;
+ const openIn3D=kind==='area'&&state.view==='3d';
+ const target=kind==='mosaic'?'mosaic':openIn3D?'3d':'height';state.view=target;
  $('page-title').textContent=kind==='mosaic'?'Поле измерения':kind==='area'?'Карта высот':kind==='focus'?'Проба по Z':'Локальное измерение';$('source-label').textContent=id;
- $('download').disabled=false;setViewUI();renderSources();updateMetrics();updateReport();renderPoint();fit();updateControls();}
+ $('download').disabled=false;setViewUI();renderSources();updateMetrics();updateReport();renderPoint();fit();updateControls();
+}
+function updateCloudControls(){
+ const partToggle=$('layer-part-only');
+ const cloud=state.view==='3d'&&!!state.grid;
+ const part=cloud&&partToggle.checked&&!!state.partGrid;
+ const grid=part?state.partGrid:state.grid;
+ partToggle.parentElement.hidden=!cloud;
+ $('knn-control').hidden=!cloud||!state.grid?.state_3d;
+ $('local-filter-control').hidden=!cloud||!state.grid?.local_outliers;
+ $('floor-ambiguous-legend').hidden=!grid?.ambiguous_floor;
+}
 async function setView(view){if(view===state.view)return;state.view=view;setViewUI();renderSources();if(view==='camera'){updateMetrics();draw();return;}
  const match=view==='mosaic'?state.result?.kind==='mosaic':view==='3d'?state.result?.kind==='area':state.result?.kind!=='mosaic';
  if(!match||!state.result){const saved=state.loaded[view==='mosaic'?'mosaic':'height'];const item=saved&&state.archive.find(x=>x.id===saved.id&&(view!=='3d'||x.kind==='area'))||state.archive.find(x=>view==='mosaic'?x.kind==='mosaic':x.kind==='area');if(item)await loadResult(item.id,item.kind);else{state.image=null;state.grid=null;draw();}}
  updateMetrics();setViewUI();fit();updateControls();}
-function setViewUI(){renderRulers();all('[data-view]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.view===state.view)));$('layer-bar').hidden=!state.grid||state.view==='camera'||state.view==='mosaic';$('knn-control').hidden=state.view!=='3d'||!state.grid?.state_3d;$('live-calibration').hidden=state.live.mode!=='calibration';$('live').hidden=state.view!=='camera'||!['hardware','calibration'].includes(state.live.mode);$('canvas').hidden=state.view==='camera';$('viewer-hint').textContent=state.view==='3d'?'Перетаскивание — вращение · колесо — масштаб':state.view==='camera'?'Живое изображение камеры · JPEG используется только для предпросмотра':'Клик — координаты · перетаскивание — панорама · колесо — масштаб';}
+function setViewUI(){renderRulers();all('[data-view]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.view===state.view)));$('layer-bar').hidden=!state.grid||state.view==='camera'||state.view==='mosaic';updateCloudControls();$('live-calibration').hidden=state.live.mode!=='calibration';$('live').hidden=state.view!=='camera'||!['hardware','calibration'].includes(state.live.mode);$('canvas').hidden=state.view==='camera';$('viewer-hint').textContent=state.view==='3d'?'Клик — координаты · перетаскивание — вращение · колесо — масштаб':state.view==='camera'?'Живое изображение камеры · JPEG используется только для предпросмотра':'Клик — координаты · перетаскивание — панорама · колесо — масштаб';}
 const canvas=$('canvas'),ctx=canvas.getContext('2d');
+let cloudPoints=[];
+function drawPointMarker(x,y){
+ ctx.strokeStyle='#e2eeeb';ctx.lineWidth=1;ctx.beginPath();
+ ctx.moveTo(x-12,y);ctx.lineTo(x+12,y);ctx.moveTo(x,y-12);ctx.lineTo(x,y+12);
+ ctx.stroke();ctx.strokeRect(x-5,y-5,10,10);
+}
 function resize(){const rect=$('canvas-wrap').getBoundingClientRect();canvas.width=Math.round(rect.width*devicePixelRatio);canvas.height=Math.round(rect.height*devicePixelRatio);ctx.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0);draw();}
 function dimensions(){return [canvas.width/devicePixelRatio,canvas.height/devicePixelRatio];}
 function fit(){const [w,h]=dimensions();if(state.image){const s=Math.min((w-48)/state.image.width,(h-48)/state.image.height);state.transform={x:(w-state.image.width*s)/2,y:(h-state.image.height*s)/2,s};}state.zoom3d=1;draw();}
 function draw(){const [w,h]=dimensions();ctx.clearRect(0,0,w,h);$('view-scale').hidden=true;const empty=state.view==='camera'?!['hardware','calibration'].includes(state.live.mode):!state.image;
  $('empty').hidden=!empty;$('empty-title').textContent=state.view==='camera'?'Камера не открыта':'Измерение не выбрано';$('empty-text').textContent=state.view==='camera'?'Откройте камеру для работы со стендом. Архив доступен без подключения оборудования.':'Откройте сохранённый скан или выполните съёмку на установке.';
  if(state.view==='camera'||empty)return;if(state.view==='3d'&&state.grid){draw3D(w,h);return;}const {x,y,s}=state.transform;ctx.imageSmoothingEnabled=state.result?.kind!=='area'&&s<1;ctx.drawImage(state.image,x,y,state.image.width*s,state.image.height*s);
- if(state.point?.pixel){const [u,v]=state.point.pixel;ctx.strokeStyle='#e2eeeb';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(x+u*s-12,y+v*s);ctx.lineTo(x+u*s+12,y+v*s);ctx.moveTo(x+u*s,y+v*s-12);ctx.lineTo(x+u*s,y+v*s+12);ctx.stroke();ctx.strokeRect(x+u*s-5,y+v*s-5,10,10);}
+ if(state.point?.pixel){const [u,v]=state.point.pixel;drawPointMarker(x+u*s,y+v*s);}
  if(state.roi.length){ctx.strokeStyle='#d9ba81';ctx.lineWidth=1.5;const a=state.roi[0],b=state.roi[1];if(state.roiMode==='outline'){ctx.beginPath();state.roi.forEach((p,i)=>i?ctx.lineTo(x+p[0]*s,y+p[1]*s):ctx.moveTo(x+p[0]*s,y+p[1]*s));ctx.stroke();}else if(b)ctx.strokeRect(x+a[0]*s,y+a[1]*s,(b[0]-a[0])*s,(b[1]-a[1])*s);else{ctx.beginPath();ctx.arc(x+a[0]*s,y+a[1]*s,5,0,Math.PI*2);ctx.stroke();}}
  drawRulers();
  $('zoom-label').textContent=nf(s*100,0)+'%';const ppm=state.result?.kind==='mosaic'?state.result.ppm:state.result?.kind==='area'?1/state.grid.pitch:null;if(ppm){const target=100/(ppm*s),power=10**Math.floor(Math.log10(target)),mm=power*([1,2,5].filter(v=>v<=target/power).pop()||1);$('view-scale').hidden=false;$('view-scale').textContent=nf(mm,Math.max(0,-Math.floor(Math.log10(mm))))+' мм';$('view-scale').style.width=(mm*ppm*s)+'px';}}
 function heightColor(z,low=state.result.minimum,high=state.result.maximum){low??=-15;high??=30;let t=(z-low)/Math.max(.01,high-low);t=Math.max(0,Math.min(1,t));const a=t<.5?[69,126,142]:[202,207,193],b=t<.5?[202,207,193]:[215,151,80],f=t<.5?t*2:(t-.5)*2;return a.map((v,i)=>Math.round(v+(b[i]-v)*f));}
-function makeGridImage(){const g=state.grid;if(!g)return;const h=g.z.length,w=g.z[0].length,c=document.createElement('canvas');c.width=w;c.height=h;const cx=c.getContext('2d'),img=cx.createImageData(w,h);for(let y=0;y<h;y++)for(let x=0;x<w;x++){const st=g.state[y][x],z=g.z[y][x];let color=[24,28,31];if(st===4&&$('layer-confirmed').checked)color=heightColor(z);else if(st===3&&$('layer-filled').checked)color=(x+y)%3===0?[157,170,176]:[66,78,85];else if(st===2&&$('layer-uncertain').checked)color=[169,121,66];else if(st===1&&$('layer-uncertain').checked)color=[109,117,126];const i=(y*w+x)*4;img.data.set([...color,255],i);}cx.putImageData(img,0,0);state.image=c;}
-function draw3D(w,h){const g=state.grid,filtered=$('layer-knn').checked,[low,high]=(filtered?g.limits_3d:null)??[state.result.minimum,state.result.maximum],layers=(filtered?g.state_3d:null)??g.state,rows=g.z.length,cols=g.z[0].length,cx=(cols-1)/2,cy=(rows-1)/2;const span=Math.max(cols*g.pitch,rows*g.pitch,(high??0)-(low??0),1),scale=Math.min(w,h)*.72/span*state.zoom3d;const cos=Math.cos(state.yaw),sin=Math.sin(state.yaw),cp=Math.cos(state.pitch),sp=Math.sin(state.pitch);
- const project=(x,y,z)=>{const xx=x*cos-y*sin,yy=x*sin+y*cos;return [w/2+xx*scale,h*.56+(yy*cp-z*sp)*scale,yy*sp+z*cp];};
- ctx.strokeStyle='#394148';ctx.lineWidth=1;ctx.fillStyle='#929ba4';ctx.font='12px Consolas,monospace';for(let i=0;i<=4;i++){const xx=(i/4-.5)*cols*g.pitch,yy=(i/4-.5)*rows*g.pitch;for(const line of [[[xx,-cy*g.pitch,0],[xx,cy*g.pitch,0]],[[-cx*g.pitch,yy,0],[cx*g.pitch,yy,0]]]){const a=project(...line[0]),b=project(...line[1]);ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();}}
- const stride=Math.max(1,Math.ceil(Math.sqrt(rows*cols/16000))),points=[];for(let y=0;y<rows;y+=stride)for(let x=0;x<cols;x+=stride){const st=layers[y][x];if(!(st===4&&$('layer-confirmed').checked||st===3&&$('layer-filled').checked||(st===1||st===2)&&$('layer-uncertain').checked))continue;const z=st===3?g.model[y][x]:g.z[y][x];if(z==null)continue;points.push({p:project((x-cx)*g.pitch,(y-cy)*g.pitch,z),color:st===4?'rgb('+heightColor(z,low,high).join(',')+')':st===3?'#91a1aa':st===2?'#a97942':'#6d757e'});}points.sort((a,b)=>a.p[2]-b.p[2]);const size=Math.max(1.5,Math.min(6,g.pitch*stride*scale*.85));for(const {p,color} of points){ctx.fillStyle=color;ctx.fillRect(p[0]-size/2,p[1]-size/2,size,size);}ctx.fillStyle='#b1b7bd';const axis=(x,y,z,label)=>{const p=project(x,y,z);ctx.fillText(label,p[0]+8,p[1]);};axis(cx*g.pitch,-cy*g.pitch,0,'X, мм');axis(-cx*g.pitch,cy*g.pitch,0,'Y, мм');axis(-cx*g.pitch,-cy*g.pitch,high??15,'Z, мм');ctx.fillText('Z: '+nf(low,1)+' … '+nf(high,1)+' мм',16,24);ctx.fillStyle='#929ba4';ctx.fillText('Масштаб X : Y : Z = 1 : 1 : 1',16,h-16);$('zoom-label').textContent=nf(state.zoom3d*100,0)+'%';}
+function makeGridImage(){const g=state.grid;if(!g)return;const h=g.z.length,w=g.z[0].length,c=document.createElement('canvas');c.width=w;c.height=h;const cx=c.getContext('2d'),img=cx.createImageData(w,h);for(let y=0;y<h;y++)for(let x=0;x<w;x++){const st=g.state[y][x],z=g.z[y][x];let color=[24,28,31];if(st===4&&$('layer-confirmed').checked)color=g.ambiguous_floor?.[y][x]?[211,154,82]:heightColor(z);else if(st===3&&$('layer-filled').checked)color=(x+y)%3===0?[157,170,176]:[66,78,85];else if(st===2&&$('layer-uncertain').checked)color=[169,121,66];else if(st===1&&$('layer-uncertain').checked)color=[109,117,126];const i=(y*w+x)*4;img.data.set([...color,255],i);}cx.putImageData(img,0,0);state.image=c;}
+function draw3D(w,h){
+ const raw=state.grid,clean=$('layer-part-only').checked?state.partGrid:null,filtered=$('layer-knn').checked;
+ const localFiltered=$('layer-local-filter').checked&&Array.isArray(raw.local_outliers);
+ const outliers=new Set(localFiltered?raw.local_outliers:[]);
+ const limits=localFiltered?(filtered?raw.limits_3d_combined:raw.limits_3d_local):(filtered?raw.limits_3d:null);
+ const [sceneLow,sceneHigh]=limits??[state.result.minimum,state.result.maximum];
+ const [low,high]=clean?.limits_3d??[sceneLow,sceneHigh];
+ const layers=(filtered?raw.state_3d:null)??raw.state,rows=raw.z.length,cols=raw.z[0].length;
+ const cx=(cols-1)/2,cy=(rows-1)/2;
+ const cos=Math.cos(state.yaw),sin=Math.sin(state.yaw),cp=Math.cos(state.pitch),sp=Math.sin(state.pitch);
+ const span=Math.max(cols*raw.pitch,rows*raw.pitch,(sceneHigh??0)-(sceneLow??0),1);
+ const scale=Math.min(w,h)*.72/span*state.zoom3d;
+ const project=(x,y,z)=>{
+  const yy=x*sin+y*cos;
+  return [w/2+(x*cos-y*sin)*scale,h*.53+(yy*cp-z*sp)*scale,yy*sp+z*cp];
+ };
+ const xEdge=cx*raw.pitch,yEdge=cy*raw.pitch;
+ const line=(from,to)=>{
+  const a=project(...from),b=project(...to);
+  ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();
+  return b;
+ };
+ ctx.strokeStyle='#394148';ctx.lineWidth=1;ctx.font='12px Consolas,monospace';
+ for(let i=0;i<=4;i++){
+  const x=(i/2-1)*xEdge,y=(i/2-1)*yEdge;
+  line([x,-yEdge,0],[x,yEdge,0]);
+  line([-xEdge,y,0],[xEdge,y,0]);
+ }
+ const measured=$('layer-confirmed').checked;
+ const filled=$('layer-filled').checked,uncertain=$('layer-uncertain').checked;
+ const [a,b,c]=clean?.part?.floor_plane??[];
+ const [refX,refY]=state.result.meta?.ref_position??[],[areaX,areaY]=state.result.meta?.area_mm??[];
+ const floorCutoff=Math.max(clean?.part?.floor_band_mm??0,clean?.part?.floor_cutoff_mm??0);
+ const stride=Math.max(1,Math.ceil(Math.sqrt(rows*cols/16000))),points=[];
+ const size=Math.max(1.5,Math.min(6,raw.pitch*stride*scale*.85));
+ for(let y=0;y<rows;y+=stride)for(let x=0;x<cols;x+=stride){
+  if(outliers.has(y*cols+x))continue;
+  const ambiguous=(clean??raw).ambiguous_floor?.[y][x];
+  const st=ambiguous?4:layers[y][x];
+  if(!(st===4&&measured||st===3&&filled||(st===1||st===2)&&uncertain))continue;
+  const z=st===3?raw.model[y][x]:raw.z[y][x];
+  if(!Number.isFinite(z))continue;
+  if(clean){
+   if(st===4&&clean.state[y][x]!==4)continue;
+   if(st!==4&&c!=null){
+    const dx=raw.origin[0]+x*raw.pitch-refX,dy=raw.origin[1]+y*raw.pitch-refY;
+    if(Math.abs(dx)>areaX/2||Math.abs(dy)>areaY/2||z-(a*dx+b*dy+c)<=floorCutoff)continue;
+   }
+  }
+  const p=project((x-cx)*raw.pitch,(y-cy)*raw.pitch,z);
+  const color=st===4?(ambiguous?'#d39a52':'rgb('+heightColor(z,low,high).join(',')+')'):st===3?'#91a1aa':st===2?'#a97942':'#6d757e';
+  points.push({p,color,x,y,size});
+ }
+ points.sort((a,b)=>a.p[2]-b.p[2]);
+ cloudPoints=points;
+ for(const {p,color} of points){
+  ctx.fillStyle=color;
+  ctx.fillRect(p[0]-size/2,p[1]-size/2,size,size);
+ }
+ ctx.fillStyle='#b1b7bd';
+ ctx.strokeStyle='#778087';
+ const zero=[-xEdge,-yEdge,0];
+ const axes=[[[xEdge,-yEdge,0],'X, мм'],[[-xEdge,yEdge,0],'Y, мм'],
+  [[-xEdge,-yEdge,Math.max(sceneHigh??0,span*.16)],'Z, мм']];
+ for(const [end,label] of axes){const [x,y]=line(zero,end);ctx.fillText(label,x+5,y-3);}
+ const selected=state.point?.pixel;
+ if(selected){
+  const point=points.find(({x,y})=>x===selected[0]&&y===selected[1]);
+  if(point)drawPointMarker(point.p[0],point.p[1]);
+ }
+ ctx.fillText('Z: '+nf(low,1)+' … '+nf(high,1)+' мм',16,24);ctx.fillStyle='#929ba4';ctx.fillText('Масштаб X : Y : Z = 1 : 1 : 1',16,h-16);$('zoom-label').textContent=nf(state.zoom3d*100,0)+'%';
+}
+function pickCloudPoint(x,y){
+ let best=null,nearest=Infinity;
+ for(let i=cloudPoints.length-1;i>=0;i--){
+  const point=cloudPoints[i],distance=Math.hypot(point.p[0]-x,point.p[1]-y);
+  if(distance<=Math.max(7,point.size)&&distance<nearest){
+   best=point;nearest=distance;
+  }
+ }
+ return best;
+}
 function zoom(factor,point){if(state.view==='3d'){state.zoom3d=Math.max(.3,Math.min(8,state.zoom3d*factor));draw();return;}const [w,h]=dimensions(),p=point||[w/2,h/2],t=state.transform,s=Math.max(.02,Math.min(40,t.s*factor)),ratio=s/t.s;t.x=p[0]-(p[0]-t.x)*ratio;t.y=p[1]-(p[1]-t.y)*ratio;t.s=s;draw();}
-let drag=null;canvas.addEventListener('pointerdown',e=>{canvas.setPointerCapture(e.pointerId);drag={x:e.offsetX,y:e.offsetY,startX:e.offsetX,startY:e.offsetY,moved:false};});canvas.addEventListener('pointermove',e=>{if(state.rulerMode&&state.rulerStart&&state.view==='mosaic'){const t=state.transform;state.rulerHover=[Math.floor((e.offsetX-t.x)/t.s),Math.floor((e.offsetY-t.y)/t.s)];draw();}if(!drag)return;const dx=e.offsetX-drag.x,dy=e.offsetY-drag.y;if(Math.hypot(e.offsetX-drag.startX,e.offsetY-drag.startY)>4)drag.moved=true;if(drag.moved){if(state.view==='3d'){state.yaw+=dx*.008;state.pitch=Math.max(.05,Math.min(Math.PI/2,state.pitch+dy*.008));}else{state.transform.x+=dx;state.transform.y+=dy;}draw();}drag.x=e.offsetX;drag.y=e.offsetY;});canvas.addEventListener('pointerup',safe(async e=>{const d=drag;drag=null;if(!d||d.moved||state.view==='3d'||!state.image)return;const t=state.transform,x=Math.floor((e.offsetX-t.x)/t.s),y=Math.floor((e.offsetY-t.y)/t.s);if(x<0||y<0||x>=state.image.width||y>=state.image.height)return;if(state.rulerMode&&state.view==='mosaic')await rulerPoint(x,y);else await selectPoint(x,y);}));canvas.addEventListener('pointercancel',()=>drag=null);canvas.addEventListener('wheel',e=>{e.preventDefault();zoom(Math.exp(-e.deltaY*.0015),[e.offsetX,e.offsetY]);},{passive:false});canvas.addEventListener('keydown',e=>{if(e.key==='+'||e.key==='=')zoom(1.2);if(e.key==='-')zoom(1/1.2);if(e.key==='0')fit();});
-async function selectPoint(x,y){const r=state.result;if(!r)return;if(r.kind==='mosaic'||r.kind==='area'){state.point=await api('point?'+query({id:r.id,kind:r.kind,x,y}));if(state.roiMode&&r.kind==='mosaic'){state.roi.push([x,y]);if(state.roiMode==='outline'){$('roi-info').textContent='Вершин: '+state.roi.length+'. Добавьте вершины и завершите контур';$('roi-finish').disabled=state.roi.length<3;renderPoint();draw();return;}if(state.roi.length===2){state.roiMode=false;const [a,b]=state.roi,area=[Math.abs(a[0]-b[0])/r.ppm,Math.abs(a[1]-b[1])/r.ppm];if(Math.min(...area)<1){state.roi=[];throw Error('Минимальная область — 1 × 1 мм');}const center=[Math.round((a[0]+b[0])/2),Math.round((a[1]+b[1])/2)];state.point=await api('point?'+query({id:r.id,kind:r.kind,x:center[0],y:center[1]}));state.selectedArea=area;$('roi-info').textContent=area.map(v=>nf(v,1)).join(' × ')+' мм. Выбрана точка центра. Наведите камеру перед сканом.';if(state.live.mode==='hardware'&&state.live.owner)await command({action:'roi',area});}else $('roi-info').textContent='Выберите противоположный угол области';}}
+let drag=null;canvas.addEventListener('pointerdown',e=>{canvas.setPointerCapture(e.pointerId);drag={x:e.offsetX,y:e.offsetY,startX:e.offsetX,startY:e.offsetY,moved:false};});canvas.addEventListener('pointermove',e=>{if(state.rulerMode&&state.rulerStart&&state.view==='mosaic'){const t=state.transform;state.rulerHover=[Math.floor((e.offsetX-t.x)/t.s),Math.floor((e.offsetY-t.y)/t.s)];draw();}if(!drag)return;const dx=e.offsetX-drag.x,dy=e.offsetY-drag.y;if(Math.hypot(e.offsetX-drag.startX,e.offsetY-drag.startY)>4)drag.moved=true;if(drag.moved){if(state.view==='3d'){state.yaw+=dx*.008;state.pitch=Math.max(.05,Math.min(Math.PI/2,state.pitch+dy*.008));}else{state.transform.x+=dx;state.transform.y+=dy;}draw();}drag.x=e.offsetX;drag.y=e.offsetY;});
+canvas.addEventListener('pointerup',safe(async e=>{
+ const d=drag;drag=null;
+ if(!d||d.moved||!state.image)return;
+ if(state.view==='3d'){
+  const point=pickCloudPoint(e.offsetX,e.offsetY);
+  if(point)await selectPoint(point.x,point.y);
+  return;
+ }
+ const t=state.transform,x=Math.floor((e.offsetX-t.x)/t.s),y=Math.floor((e.offsetY-t.y)/t.s);
+ if(x<0||y<0||x>=state.image.width||y>=state.image.height)return;
+ if(state.rulerMode&&state.view==='mosaic')await rulerPoint(x,y);else await selectPoint(x,y);
+}));
+canvas.addEventListener('pointercancel',()=>drag=null);canvas.addEventListener('wheel',e=>{e.preventDefault();zoom(Math.exp(-e.deltaY*.0015),[e.offsetX,e.offsetY]);},{passive:false});canvas.addEventListener('keydown',e=>{if(e.key==='+'||e.key==='=')zoom(1.2);if(e.key==='-')zoom(1/1.2);if(e.key==='0')fit();});
+async function selectPoint(x,y){const r=state.result;if(!r)return;if(r.kind==='mosaic'||r.kind==='area'){const point=await api('point?'+query({id:r.id,kind:r.kind,x,y}));if(state.result!==r)return;state.point=point;if(state.roiMode&&r.kind==='mosaic'){state.roi.push([x,y]);if(state.roiMode==='outline'){$('roi-info').textContent='Вершин: '+state.roi.length+'. Добавьте вершины и завершите контур';$('roi-finish').disabled=state.roi.length<3;renderPoint();draw();return;}if(state.roi.length===2){state.roiMode=false;const [a,b]=state.roi,area=[Math.abs(a[0]-b[0])/r.ppm,Math.abs(a[1]-b[1])/r.ppm];if(Math.min(...area)<1){state.roi=[];throw Error('Минимальная область — 1 × 1 мм');}const center=[Math.round((a[0]+b[0])/2),Math.round((a[1]+b[1])/2)];state.point=await api('point?'+query({id:r.id,kind:r.kind,x:center[0],y:center[1]}));state.selectedArea=area;$('roi-info').textContent=area.map(v=>nf(v,1)).join(' × ')+' мм. Выбрана точка центра. Наведите камеру перед сканом.';if(state.live.mode==='hardware'&&state.live.owner)await command({action:'roi',area});}else $('roi-info').textContent='Выберите противоположный угол области';}}
  else if(r.kind==='scan'&&state.live.mode==='hardware'&&state.live.owner&&state.live.local_scan===r.id){await command({action:'measure',pixel:[x,y]});return;}
  else{toast('Для точного клика откройте карту области или локальный скан текущей аппаратной сессии');return;}renderPoint();draw();}
 function renderPoint(){const p=state.point,box=$('point-values');box.replaceChildren();const vals=[['X',p?.xy?.[0]??p?.machine_xy?.[0]],['Y',p?.xy?.[1]??p?.machine_xy?.[1]],['Z',p?.height??p?.h]];vals.forEach(([k,v])=>{const d=el('div'),dd=el('dd',nf(v,3)+' ');dd.append(el('small','мм'));d.append(el('dt',k),dd);box.append(d);});$('point-hint').textContent=p?(state.result?.kind==='mosaic'?'Координаты на плоскости мозаики':'Координаты выбранной ячейки'):'Выберите точку на изображении';let text='';if(p?.state)text=({confirmed:'Подтверждено несколькими опорами',filled:'Достройка по модели, не измерение',conflict:'Опоры расходятся',single:'Одно наблюдение',unknown:'Нет данных'})[p.state]+(p.spread!=null?' · размах '+nf(p.spread,3)+' мм':'');if(p?.sigma!=null)text='СКО '+nf(p.sigma,3)+' мм · корреляция '+nf(p.score,3)+(p.reliable?' · надёжный замер':' · ненадёжный замер');if(p?.command_xy)text='Команда от дома: X '+nf(p.command_xy[0],3)+' / Y '+nf(p.command_xy[1],3)+' мм';if(p?.error)text=p.error;$('point-status').textContent=text;updateControls();}
@@ -119,6 +233,15 @@ $('session-start').onclick=safe(async()=>{await api('start',{mode:'hardware',set
 $('session-close').onclick=safe(()=>api('stop?disconnect=true',{}));$('stop').onclick=safe(()=>api('stop',{}));
 $('settings-open').onclick=()=>{fillSettings();$('settings-error').textContent='';dialog('settings-dialog');};
 $('archive-open').onclick=$('empty-archive').onclick=()=>{renderArchive();dialog('archive-dialog');};$('archive-search').oninput=renderArchive;$('archive-kind').onchange=renderArchive;
+all('[data-sort-npz]').forEach(control=>control.onclick=safe(async()=>{
+ const enabled=!state.sortNpz;
+ if(enabled)state.archive=await api('archive');
+ state.sortNpz=enabled;
+ all('[data-sort-npz]').forEach(b=>b.setAttribute('aria-pressed',String(enabled)));
+ renderSources();
+ renderArchive();
+ updateControls();
+}));
 $('refresh-archive').onclick=safe(async()=>{await refreshArchive();toast('Архив обновлён');});
 $('source-load').onclick=safe(async()=>{const op=$('source-select').selectedOptions[0];if(op)await loadResult(op.value,op.dataset.kind);});
 $('source-select').onchange=updateControls;
@@ -128,6 +251,24 @@ $('roi').onclick=()=>{state.rulerMode=false;state.rulerStart=null;state.rulerHov
 $('goto').onclick=safe(async()=>{if(state.result.kind==='mosaic')await command({action:'goto_mosaic',id:state.result.id,pixel:state.point.pixel});else await command({action:'goto_height'});});
 $('download').onclick=()=>{if(!state.result)return;location.href=fileURL(state.result.kind==='area'?state.result.id:state.result.report||state.result.id+'/focus.json',true);};
 $('layer-knn').onchange=draw;
+$('layer-local-filter').onchange=draw;
+$('layer-part-only').onchange=safe(async()=>{
+ const filter=$('layer-part-only'),result=state.result;
+ if(filter.checked&&!state.partGrid){
+  filter.disabled=true;
+  try{
+   const grid=await api('grid?'+query({id:result.id,part_only:true}));
+   if(state.result===result)state.partGrid=grid;
+  }catch(error){
+   if(state.result===result)filter.checked=false;
+   throw error;
+  }finally{
+   filter.disabled=false;
+  }
+ }
+ updateCloudControls();
+ draw();
+});
 ['layer-confirmed','layer-uncertain','layer-filled'].forEach(id=>$(id).onchange=()=>{makeGridImage();draw();});
 $('view-top').onclick=()=>{state.pitch=Math.PI/2;state.yaw=0;draw();};$('view-side').onclick=()=>{state.pitch=.001;state.yaw=0;draw();};$('view-volume').onclick=()=>{state.pitch=.8;state.yaw=.65;draw();};
 $('preflight').onclick=safe(()=>api('job',{action:'preflight',id:state.settings.profile,settings:state.settings}));
@@ -135,7 +276,17 @@ $('calibration-open').onclick=()=>{profileReport();dialog('calibration-dialog');
 $('calibration-start').onclick=safe(async()=>{const focus=Number($('calibration-focus').value),square=$('calibration-square').value;await api('start',{mode:'calibration',settings:{...state.settings,focus,square_mm:square===''?null:Number(square)}});$('calibration-dialog').close();await setView('camera');toast('Калибровка открывается. Кнопки съёмки находятся над изображением.');});
 new ResizeObserver(resize).observe($('canvas-wrap'));
 window.addEventListener('keydown',safe(async e=>{if(e.key==='Escape'&&state.rulerMode){state.rulerMode=false;state.rulerStart=null;state.rulerHover=null;renderRulers();draw();return;}if(e.key==='Escape'&&state.live.owner&&state.live.busy&&!$('confirm-dialog').open)await api('stop',{});}));
-async function init(){const b=await api('bootstrap');state.key=b.key;state.settings=b.settings;state.archive=b.archive;state.profiles=b.profiles;state.demo=b.demo_only;const select=$('profile-select');b.profiles.forEach(p=>{const op=el('option',p.id.split('/').pop()+(p.reliable?'':' · недостоверный'));op.value=p.id;op.disabled=!p.reliable;select.append(op);});settingsSummary();renderSources();renderArchive();updateMetrics();const first=state.archive.find(r=>r.kind==='mosaic'&&r.id.endsWith('/fused'))||state.archive[0];if(first)await loadResult(first.id,first.kind);else draw();await poll();setInterval(poll,700);setInterval(()=>api('heartbeat',{}).catch(()=>{}),2000);}
+async function init(){
+ const b=await api('bootstrap');state.key=b.key;state.settings=b.settings;state.archive=b.archive;state.profiles=b.profiles;state.demo=b.demo_only;
+ const select=$('profile-select');b.profiles.forEach(p=>{const op=el('option',p.id.split('/').pop()+(p.reliable?'':' · недостоверный'));op.value=p.id;op.disabled=!p.reliable;select.append(op);});
+ settingsSummary();renderSources();renderArchive();updateMetrics();
+ const area=new URLSearchParams(location.search).get('area');
+ const requested=state.archive.find(r=>r.kind==='area'&&r.id===area);
+ const first=requested||state.archive.find(r=>r.kind==='mosaic'&&r.id.endsWith('/fused'))||state.archive[0];
+ if(first)await loadResult(first.id,first.kind);else draw();
+ if(area&&!requested)toast('Карта по ссылке не найдена',true);
+ await poll();setInterval(poll,700);setInterval(()=>api('heartbeat',{}).catch(()=>{}),2000);
+}
 updateControls();
 safe(init)();
 

@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"z"))
-from area_consensus import robust_consensus
+from area_consensus import add_detail_consensus, add_supplemental_consensus, robust_consensus
 
 
 class AreaConsensusTests(unittest.TestCase):
@@ -42,3 +42,43 @@ class AreaConsensusTests(unittest.TestCase):
     def test_two_reprojection_hypotheses_do_not_create_a_false_height(self):
         z = [10,10,14,14]
         self.assertEqual(self.solve(z,[10,10,14,14])[1],0)
+
+    def test_supplemental_references_need_distinct_direct_agreement(self):
+        blank = np.nan
+        layers = np.array([
+            [6.8, 8.00, 8.00, 8.00, blank, 8.00],
+            [6.9, blank, blank, 8.20, blank, 8.05],
+            [blank, blank, blank, blank, blank, 8.10],
+            [8.0, 8.08, 8.08, 8.25, 2.00, 10.00],
+            [8.1, 8.12, blank, 8.45, 2.10, blank],
+            [8.2, 10.0, blank, blank, 1.95, blank],
+        ])[:, None, :]
+        height = np.array([[6.85, 8., 8., 8.1, blank, 8.05]])
+        method = np.array([[1, 0, 0, 0, 0, 0]], dtype=np.uint8)
+        support = np.array([[2, 0, 0, 0, 0, 0]])
+        rejected = np.zeros_like(support)
+
+        add_supplemental_consensus(layers, 3, .35, height, method, support, rejected)
+
+        np.testing.assert_array_equal(method, [[1, 4, 0, 0, 4, 0]])
+        np.testing.assert_array_equal(support, [[2, 3, 0, 0, 3, 0]])
+        np.testing.assert_array_equal(rejected, [[0, 1, 0, 0, 0, 0]])
+        np.testing.assert_array_equal(height, [[6.85, 8.08, 8., 8.1, 2., 8.05]])
+
+    def test_detail_consensus_requires_both_windows_and_respects_existing_heights(self):
+        blank = np.nan
+        wide = np.array([[8., blank, 8., 8., 8., 8.], [blank, blank, 6., blank, blank, blank],
+                         [blank, blank, blank, blank, blank, blank]])[:, None, :]
+        narrow = np.array([[8.07, 8.07, 8.07, 8.07, 8.07, 8.07], [8.14, 8.14, 8.14, 8.14, 8.14, 8.14],
+                           [8.01, 8.01, 8.01, blank, 8.01, 8.01]])[:, None, :]
+        region = np.array([[True, True, True, True, False, True]])
+        height = np.array([[blank, blank, blank, blank, blank, 7.8]])
+        method = np.array([[0, 0, 0, 0, 0, 1]], dtype=np.uint8)
+        support = np.array([[0, 0, 0, 0, 0, 2]])
+        rejected = np.zeros_like(support)
+
+        add_detail_consensus(wide, narrow, region, .35, height, method, support, rejected)
+
+        np.testing.assert_array_equal(method, [[5, 0, 0, 0, 0, 1]])
+        np.testing.assert_array_equal(height, [[8.07, blank, blank, blank, blank, 7.8]])
+        np.testing.assert_array_equal(support, [[3, 0, 0, 0, 0, 2]])

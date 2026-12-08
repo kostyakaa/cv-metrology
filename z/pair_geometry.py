@@ -8,7 +8,7 @@ from stereo import Rectifier
 
 
 class Capture:
-    def __init__(self, scan, datum, dims, margin, pitch, axes_file=None):
+    def __init__(self, scan, datum, dims, margin, pitch, axes_file=None, *, tone_gamma=1.):
         self.scan = Path(scan)
         self.meta = json.loads((self.scan/"scan.json").read_text(encoding="utf-8"))
         self.datum = json.loads(Path(datum).read_text(encoding="utf-8"))
@@ -27,6 +27,8 @@ class Capture:
             raise ValueError("Invalid XY grid")
         if self.positions.ndim != 2 or self.positions.shape[1] != 2 or not np.isfinite(self.positions).all():
             raise ValueError("Invalid machine positions")
+        if not np.isfinite(tone_gamma) or tone_gamma <= 0:
+            raise ValueError("Invalid photometric gamma")
         self.ref = self.meta["ref_index"]
         self.home = self.positions[self.ref]
         if not np.allclose(self.home,self.datum["ref_position"]):
@@ -54,7 +56,11 @@ class Capture:
                 self.valid = rect.valid
             if raw.shape != self.valid.shape:
                 raise ValueError("Inconsistent frame size")
-            self.images.append(rect((raw.astype(np.float32)/256)).round().clip(0,255).astype(np.uint8))
+            intensity=rect(raw.astype(np.float32)/256)
+            if tone_gamma!=1:
+                # Expand shadow contrast without turning a saturated ray into a valid observation.
+                intensity=np.where(intensity<250,250*np.power(np.clip(intensity/250,0,1),tone_gamma),intensity)
+            self.images.append(intensity.round().clip(0,255).astype(np.uint8))
 
     def world(self, xy, height):
         xyz = xy @ self.V.T

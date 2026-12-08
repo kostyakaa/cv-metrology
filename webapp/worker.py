@@ -339,6 +339,9 @@ def offline(config, ui):
             return ui.stopped()
         if action == 'area':
             from area_height import reconstruct
+            from area_consensus import DEFAULT_SUPPLEMENTAL_REFERENCES
+            args.fusion = 'robust'
+            args.supplemental_references = DEFAULT_SUPPLEMENTAL_REFERENCES
             reconstruct(frames, meta, args, out, tick=tick)
             ui.emit('result', dict(kind='area', id=relative(out / 'area.npz')))
         else:

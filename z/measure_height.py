@@ -4,8 +4,8 @@
 Как: станок сдвигает камеру относительно стола чистым сдвигом на известные ходы, поэтому кадры
 с нескольких точек - стереосъёмка с известной базой (ход станка в осях камеры - из калибровки со
 станком). Чем выше точка, тем сильнее она смещается в кадре при том же ходе (параллакс).
-Высота - от стола: от его поверхности вокруг объекта в тех же кадрах (ошибки позиционирования
-станка при этом почти сокращаются), а если стола в кадре мало - от плоскости меток (обход t).
+Высота отсчитывается от поверхности стола в явно указанных --table-roi. Если этих участков
+нет или данных в них недостаточно, используется сохранённая плоскость меток (обход t).
 
 Ось Z станка не используется и не двигается. Фокус не трогать: калибровка верна только при нём.
 Нужна текстура: однотонную гладкую поверхность (белый пластик, полированный металл) так не
@@ -59,7 +59,7 @@ from common.markers import detect  # noqa: E402
 from pose_refinement import stereo_positions
 from stereo import (Rectifier, SweepAborted, fill_planar, find_objects, low_texture, fit_plane, half, highpass,  # noqa: E402
                     load_motion, local_table, motion_normal, plane_homography, plane_points, plane_sweep,
-                    points_from_heights, ref_glare, refine_point, under_camera, colorize)
+                    points_from_heights, ref_glare, refine_point, under_camera, colorize, MATCH_METRICS)
 from survey_markers import (JOG_KEYS, JOG_STEPS, LAYOUT_SETTINGS, Abort, Survey, WindowUI, add_survey_args,  # noqa: E402
                             angle_deg, find_calibration, fmt_move)
 
@@ -74,7 +74,7 @@ class ScanResult:
     """Кадры скана без дисторсии, карта высот над столом, объекты; высота в точке по клику."""
 
     def __init__(self, frames, positions, ref_index, K, D, model, V, guess, global_plane, args, rect=None,
-                 tick=None, log=print):
+                 tick=None, log=print, detail=None):
         self.args, self.K, self.V = args, np.asarray(K, float), np.asarray(V, float)
         self.positions = [np.asarray(p, float) for p in positions]
         order = [ref_index] + [i for i in range(len(frames)) if i != ref_index]
@@ -91,7 +91,7 @@ class ScanResult:
                         interpolation=cv2.INTER_NEAREST) > 0
         self.guess = guess                  # (n, d, что это) - откуда перебирать высоты
         self.global_plane = global_plane    # (n, d) плоскости меток в осях опорной камеры или None
-        n0, d0, _ = guess
+        n0, d0, guess_kind = guess
         heights = sweep_levels(args, d0)
         t0 = time.time()
         # Подавляем плавные блики только для сопоставления. Исходные кадры нужны для отображения.
@@ -117,44 +117,55 @@ class ScanResult:
         match_ref = highpass(raw[0], self.hp) if self.hp > 0 else raw[0]
         others = [highpass(raw[i], self.hp) if self.hp > 0 else raw[i] for i in indices]
         photo_valid = [vh & (im < SATURATED) for im in raw]
-        self.hmap, self.score, self.valid = plane_sweep(
-            match_ref, others, [self.Os[i] for i in indices], self.Ks, n0, d0, heights, ref_valid=photo_valid[0],
-            others_valid=[photo_valid[i] for i in indices], win=args.win, min_std=args.min_texture, min_score=args.min_score,
-            min_views=args.min_map_views, tick=tick,
-            peak_margin=getattr(args,'peak_margin',.045), texture_ratio=getattr(args,'texture_ratio',.045))
+        sweep_input = (match_ref, others, [self.Os[i] for i in indices], self.Ks, n0, d0, heights)
+        sweep_options = dict(
+            ref_valid=photo_valid[0], others_valid=[photo_valid[i] for i in indices],
+            min_std=args.min_texture, min_score=args.min_score, min_views=args.min_map_views, tick=tick,
+            peak_margin=getattr(args,'peak_margin',.045), texture_ratio=getattr(args,'texture_ratio',.045),
+            metric=getattr(args, "match_metric", "zncc-census"))
+        self.hmap, self.score, self.valid = plane_sweep(*sweep_input, win=args.win, **sweep_options)
         log(f"карта высот: {len(heights)} уровней x {len(others)} кадров за {time.time() - t0:.0f} с, "
             f"определилось {100 * self.valid.mean():.0f}% кадра")
         self.X = points_from_heights(self.hmap, self.Ks, n0, d0)
+        if detail is not None:
+            from stereo import sweep_roi
+            win, bounds = detail
+            roi = sweep_roi(self.Ks, self.V, n0, d0, heights, bounds, match_ref.shape)
+            detail_height, _, detail_valid = plane_sweep(*sweep_input, win=win, roi=roi, **sweep_options)
+            self.detail_points = points_from_heights(detail_height, self.Ks, n0, d0)[detail_valid]
         self.notes = []
-        table_mask = self.valid
-        if getattr(args, 'table_roi', None):
+        table_roi = getattr(args, "table_roi", None)
+        loc = None
+        if table_roi:
             table_mask = np.zeros_like(self.valid)
             hh, ww = self.valid.shape
-            for x, y, w, h in args.table_roi:
+            for x, y, w, h in table_roi:
                 if min(x, y) < 0 or min(w, h) <= 0 or x+w > ww or y+h > hh:
                     raise ValueError("--table-roi вне карты половинного разрешения")
                 table_mask[y:y+h, x:x+w] = self.valid[y:y+h, x:x+w]
-        loc = local_table(self.X, self.hmap, table_mask, near=args.table_near)
-        if getattr(args, 'table_roi', None) and loc is None:
-            self.notes.append("Недостаточно опоры в заданных ROI стола; используется исходная плоскость")
+            loc = local_table(self.X, self.hmap, table_mask, near=args.table_near)
         self.global_offset = None
         if loc is not None:
             self.n_t, self.d_t, share = loc
-            self.ref_kind = f"стол в кадре ({100 * share:.0f}% кадра)"
+            self.ref_kind = f"плоскость по ROI стола ({100 * share:.0f}% кадра)"
             if global_plane is not None:
                 gn, gd = global_plane
                 ht_g = gd - self.X @ gn
-                on_table = self.valid & (np.abs((self.d_t - self.X @ self.n_t)) < 0.3)
+                on_table = table_mask & (np.abs((self.d_t - self.X @ self.n_t)) < 0.3)
                 self.global_offset = float(np.median(ht_g[on_table]))
                 self.notes.append(f"стол здесь на {self.global_offset:+.3f} мм от плоскости меток, наклон к ней "
                                   f"{angle_deg(self.n_t, gn):.3f}°")
         elif global_plane is not None:
             self.n_t, self.d_t = global_plane
-            self.ref_kind = "плоскость меток (стола в кадре мало)"
+            self.ref_kind = "сохранённая плоскость меток"
         else:
             self.n_t, self.d_t = n0, d0
-            self.ref_kind = "уровень метки при k (стола в кадре мало, плоскость меток не измерена - t)"
-            self.notes.append("высоты приблизительные: нет ни стола в кадре, ни плоскости меток")
+            self.ref_kind = f"приблизительный отсчёт по исходной оценке ({guess_kind})"
+            self.notes.append("Опорная плоскость не измерена. Для уточнения выполните замер плоскости (t) "
+                              "или укажите участки открытого стола (--table-roi).")
+        if table_roi and loc is None:
+            self.notes.append("Недостаточно опоры для подгонки в заданных ROI стола.")
+            self.ref_kind += " — недостаточно опоры в ROI стола"
         self.ht = (self.d_t - self.X @ self.n_t).astype(np.float32)
         self.ht[~self.valid] = np.nan
         px_mm = self.Ks[0, 0] / self.d_t
@@ -217,7 +228,8 @@ class ScanResult:
             return refine_point(mf[0],mf[1:],self.Os[1:],self.K,self.n_t,self.d_t,x_full,lo,hi,
                                 patch=a.patch,min_std=a.min_texture,ref_valid=self.click_masks[0],robust=True,
                                 others_valid=self.click_masks[1:],
-                                texture_ratio=getattr(a,'texture_ratio',.045))
+                                texture_ratio=getattr(a,'texture_ratio',.045),
+                                metric=getattr(a, "match_metric", "zncc-census"))
         def reliable(res):
             return ('error' not in res and res['score'] > .6 and sum(res['inlier_views']) >= 3
                     and res['sigma'] < a.max_sigma and res['peak_margin'] >= .045 and not res['at_range_edge'])
@@ -945,6 +957,8 @@ def add_height_args(ap):
     ap.add_argument("--win", type=int, default=9, help="окно сравнения для карты, px (половинное разрешение)")
     ap.add_argument("--min-texture", type=float, default=2.0, help="минимальная текстура (СКО яркости в окне)")
     ap.add_argument("--min-score", type=float, default=0.5, help="минимальная корреляция кадров для карты")
+    ap.add_argument("--match-metric", choices=MATCH_METRICS, default="zncc-census",
+                    help="метрика сопоставления кадров при измерении высоты")
     ap.add_argument("--peak-margin", type=float, default=.045,
                     help="минимальный отрыв от альтернативной высоты по корреляции (0 отключает проверку)")
     ap.add_argument("--texture-ratio", type=float, default=.045,
@@ -964,7 +978,7 @@ def add_height_args(ap):
     ap.add_argument("--pose-tag-height", type=float, help="Высота вспомогательных меток ID4–49 над плоскостью guess, мм")
     ap.add_argument("--table-roi", nargs=4, type=int, action="append", metavar=("X","Y","W","H"),
                     help="Открытая поверхность стола, координаты исправленной карты половинного разрешения; повторяемая опция")
-    ap.add_argument("--table-near", type=float, default=3.0, help="стол ищется в пределах +-мм от ожидаемого")
+    ap.add_argument("--table-near", type=float, default=3.0, help="стол в --table-roi ищется в пределах +-мм от ожидаемого")
     ap.add_argument("--min-height", type=float, default=0.5, help="объект - то, что выше стола на, мм")
     ap.add_argument("--min-area", type=float, default=4.0, help="минимальная площадь объекта, мм^2")
     ap.add_argument("--patch", type=int, default=31, help="клик: размер шаблона, px полного кадра")
@@ -979,7 +993,7 @@ def add_height_args(ap):
 
 def height_settings(args):
     """Settings needed to reproduce the same Z data from the same frames."""
-    keys = ('max_height','below','sweep_step','map_views','view_selection','min_map_views','win','min_texture','min_score',
+    keys = ('max_height','below','sweep_step','map_views','view_selection','min_map_views','win','min_texture','min_score','match_metric',
             'peak_margin','texture_ratio','highpass','fill_planes','fill_tol','fill_min_area','fill_margin',
             'references','cell_mm','agree_mm','table_near','pose_tag_height','table_roi','min_height','min_area','patch','click_range','max_sigma')
     return {key:getattr(args,key) for key in keys if hasattr(args,key)}
@@ -1062,7 +1076,7 @@ def main():
     tool.focus = actual
     tool.say(f"калибровка: {calib_path.name} ({calib['model']}, RMS {calib['rms']:.2f} px)")
     if tool.table_plane is None:
-        tool.say("плоскость меток ещё не измерена - после k сделайте t (или высоты только от стола в кадре)")
+        tool.say("плоскость меток ещё не измерена - после k сделайте t или задайте --table-roi")
     print(__doc__)
 
     actions = {ord('c'): tool.connect, ord('u'): tool.unlock, ord('f'): tool.focus_on_marker,

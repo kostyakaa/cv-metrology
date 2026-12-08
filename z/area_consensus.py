@@ -2,12 +2,68 @@
 import numpy as np
 
 
+DEFAULT_SUPPLEMENTAL_REFERENCES = 4
+
+
 def consensus(candidates, tolerance):
     """Return memberships of local height groups, keeping ties for the caller."""
     order = np.argsort(candidates, axis=0)
     z = np.take_along_axis(candidates, order, axis=0)
     with np.errstate(invalid="ignore"):
         return (z[None] >= z[:, None]) & (z[None] - z[:, None] <= tolerance)
+
+
+def direct_majorities(values, tolerance):
+    memberships = consensus(values, tolerance)
+    sizes = memberships.sum(axis=1)
+    winner = np.argmax(sizes, axis=0)
+    columns = np.arange(values.shape[1])
+    size = sizes[winner, columns]
+    best = memberships[winner, :, columns].T
+    tied = ((sizes == size) & np.any(memberships != best[None], axis=1)).any(axis=0)
+    accepted = (size >= 3) & (2 * size > np.isfinite(values).sum(axis=0)) & ~tied
+    return accepted, size, best
+
+
+def add_supplemental_consensus(layers, primary_count, tolerance, height, method, support, rejected):
+    """Recover unresolved cells corroborated directly by at least three reference frames."""
+    z = layers.reshape(len(layers), -1)
+    votes = np.isfinite(z).sum(axis=0)
+    candidates = (method.ravel() == 0) & (votes >= 3) & np.isfinite(z[primary_count:]).any(axis=0)
+    target = np.flatnonzero(candidates)
+    for start in range(0, len(target), 8192):
+        columns = target[start:start+8192]
+        values = z[:, columns]
+        accepted, size, best = direct_majorities(values, tolerance)
+        order = np.argsort(values, axis=0)
+        accepted &= np.any(best & (order >= primary_count), axis=0)
+        for k in np.flatnonzero(accepted):
+            height.flat[columns[k]] = np.median(values[order[best[:, k], k], k])
+        selected = columns[accepted]
+        method.flat[selected] = 4
+        support.flat[selected] = size[accepted]
+        rejected.flat[selected] = votes[selected] - size[accepted]
+
+
+def add_detail_consensus(wide, narrow, region, tolerance, height, method, support, rejected):
+    """Confirm previously unresolved cells using both window sizes."""
+    candidates = region & (method == 0) & (np.isfinite(narrow).sum(axis=0) >= 3) & np.isfinite(wide).any(axis=0)
+    target = np.flatnonzero(candidates)
+    for start in range(0, len(target), 8192):
+        columns = target[start:start+8192]
+        small = narrow.reshape(len(narrow), -1)[:, columns]
+        broad = wide.reshape(len(wide), -1)[:, columns]
+        accepted, size, best = direct_majorities(small, tolerance)
+        sorted_small = np.sort(small, axis=0)
+        for k in np.flatnonzero(accepted):
+            estimate = np.median(sorted_small[best[:, k], k])
+            existing = broad[np.isfinite(broad[:, k]), k]
+            if np.all(np.abs(existing - estimate) <= tolerance):
+                cell = columns[k]
+                height.flat[cell] = estimate
+                method.flat[cell] = 5
+                support.flat[cell] = size[k]
+                rejected.flat[cell] = np.isfinite(small[:, k]).sum() - size[k]
 
 
 def robust_consensus(layers, points, cameras, offsets, normal, distance, tolerance, height, confirmed):
@@ -26,13 +82,7 @@ def robust_consensus(layers, points, cameras, offsets, normal, distance, toleran
         columns = target[start:start+8192]
         values = z[:,columns]
         total = votes[columns]
-        memberships = consensus(values,tolerance)
-        sizes = memberships.sum(axis=1)
-        winner = np.argmax(sizes,axis=0)
-        size = sizes.max(axis=0)
-        best = memberships[winner,:,np.arange(len(columns))].T
-        tied = ((sizes == size) & np.any(memberships != best[None],axis=1)).sum(axis=0) > 0
-        group = (size >= 3) & (2*size > total) & ~tied
+        group, size, best = direct_majorities(values, tolerance)
         for k in np.flatnonzero(group):
             selected = np.sort(values[:,k])[best[:,k]]
             result[columns[k]] = np.median(selected)

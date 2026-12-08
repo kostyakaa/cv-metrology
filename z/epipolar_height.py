@@ -39,13 +39,13 @@ def subpeak(volume, disparities, separation):
     return np.where(valid,disp,np.nan), best,gap
 
 
-def rectify_pair(cap,pair,below,above,scale=.75):
+def rectify_pair(cap,pair,below,above,scale=.75,extent=None):
     a,b=pair
     O=cap.O[a]
     R=axes(cap.O[b]-O)
     base=np.linalg.norm(cap.O[b]-O)
     focal=float(cap.K[0,0])*scale
-    x,y=cap.origin
+    x,y=cap.origin if extent is None else extent
     corners=np.array([[i*x,j*y] for i in [-1,1] for j in [-1,1]])
     box=np.vstack([cap.world(corners,np.full(4,level)) for level in (-below,above)])
     bounds=np.vstack([(box-cap.O[v])@R.T for v in pair])
@@ -68,13 +68,16 @@ def rectify_pair(cap,pair,below,above,scale=.75):
     return R, O, base, focal, origin, images, masks, disparities
 
 
-def epipolar_pair(cap,pair,below,above):
-    R,O,base,focal,origin,images,masks,disparities=rectify_pair(cap,pair,below,above)
+def epipolar_pair(cap,pair,below,above,*,scale=.75,window=9,core=5,extent=None,highpass=0.):
+    R,O,base,focal,origin,images,masks,disparities=rectify_pair(cap,pair,below,above,scale,extent)
+    if highpass>0:
+        images=[image-cv2.GaussianBlur(image,(0,0),highpass) for image in images]
     h,w=images[0].shape
     selected=[]
+    halo=window//2
     for row in range(0,h,36):
         end=min(row+36,h)
-        lo,hi=max(row-5,0),min(end+5,h)
+        lo,hi=max(row-halo-1,0),min(end+halo+1,h)
         rows=slice(row-lo,end-lo)
         size=(len(disparities),end-row,w)
         left=np.full(size,-2,np.float16)
@@ -82,12 +85,12 @@ def epipolar_pair(cap,pair,below,above):
         for k,d in enumerate(disparities):
             if d>=w: continue
             A,B=images[0][lo:hi,d:],images[1][lo:hi,:-d]
-            cc,texture=correlation(A,B,9)
-            inner,smalltexture=correlation(A,B,5)
+            cc,texture=correlation(A,B,window)
+            inner,smalltexture=correlation(A,B,core)
             ok=masks[0][lo:hi,d:] & masks[1][lo:hi,:-d] & texture & smalltexture & (inner>.4)
             # Edges with decorrelated central and surrounding patches lack single-surface support.
-            ok[:,:4]=False
-            ok[:,-4:]=False
+            ok[:,:halo]=False
+            ok[:,-halo:]=False
             score=np.where(ok,np.clip(cc,-1,1),-2)[rows]
             left[k,:,d:]=score
             right[k,:,:-d]=score

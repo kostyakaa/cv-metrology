@@ -7,6 +7,8 @@ import io
 import json
 from pathlib import Path
 import queue
+import subprocess
+import sys
 import threading
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -55,6 +57,170 @@ def test_bootstrap_and_real_archives_are_offline(client):
         assert result.status_code == 200, result.text
         assert result.json()['id'] == item['id']
     assert client.get('/api/state').json()['telemetry'] == {}
+
+
+@pytest.mark.parametrize('identifier', ['best_results/scan_test/area.npz', 'custom/deep/values.npz', 'height.npz'])
+def test_height_archive_is_listed_and_served_from_any_project_folder(client, synthetic, identifier):
+    saved = data.ROOT / identifier
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    saved.write_bytes((synthetic / 'area.npz').read_bytes())
+    item = next(row for row in client.get('/api/archive').json() if row['id'] == identifier)
+    assert item['kind'] == 'area' and 'best' not in item
+    assert item['label'] == identifier
+    assert client.get('/api/result', params={'id': identifier, 'kind': 'area'}).json()['confirmed'] == 1
+    assert client.get('/api/grid', params={'id': identifier}).status_code == 200
+    exported = client.get('/api/file', params={'path': identifier})
+    assert exported.content == saved.read_bytes()
+
+
+def test_non_height_archives_in_other_folders_are_excluded(client, synthetic):
+    other = data.ROOT / 'custom'
+    other.mkdir()
+    np.savez(other / 'calibration.npz', coefficients=[1., 2.])
+    (other / 'broken.npz').write_bytes(b'broken')
+    assert all(not row['id'].startswith('custom/') for row in client.get('/api/archive').json())
+    for path in ('custom/calibration.npz', 'custom/broken.npz'):
+        assert client.get('/api/file', params={'path': path}).status_code == 400
+
+
+def test_local_3d_filter_hides_isolated_heights_without_changing_measurements(client, synthetic):
+    p = synthetic / 'area.npz'
+    z = np.full((14, 22), np.nan)
+    z[1:12, 1:12] = 1.
+    z[2, 2] = 3.
+    z[7, 9:11] = 4.
+    z[3, 14:17] = 1.25
+    z[2, 6] = 4.
+    z[9, 3:6] = [4., 1., 4.]
+    confirmed = np.isfinite(z)
+    confirmed[9, 3:6] = False
+    ambiguous = np.zeros_like(confirmed)
+    ambiguous[2, 6] = True
+    filled = np.zeros_like(confirmed)
+    filled[9, 5] = True
+    np.savez_compressed(p, height_mm=z, confirmed=confirmed, filled=filled,
+                        ambiguous_floor=ambiguous, votes=np.isfinite(z), xy_origin=[0., 0.], cell_mm=.5)
+    (synthetic / 'area.json').write_text('{"part_only": true}', encoding='utf-8')
+    params = {'id': data.relative(p)}
+    response = client.get('/api/grid', params=params)
+    assert response.status_code == 200
+    grid = response.json()
+    hidden = {divmod(idx, z.shape[1]) for idx in grid['local_outliers']}
+    assert {(2, 2), (7, 9), (7, 10), (9, 3)} <= hidden
+    assert not hidden.intersection({(2, 6), (9, 4), (9, 5), (3, 14), (3, 15), (3, 16)})
+    assert grid['z'][2][2] == 3. and grid['state'][2][2] == 4
+    part = client.get('/api/grid', params=dict(params, part_only=True)).json()
+    assert part['z'][2][2] == 3. and part['state'][2][2] == 4
+
+
+def test_part_grid_preserves_low_points_without_high_neighbors(client, synthetic):
+    path = synthetic / 'area.npz'
+    height = np.full((15, 15), -1.5)
+    height[6:9, 6:9] = -1.15
+    height[6, 7] = -1.25
+    height[7, 7] = np.nan
+    height[10, 10] = -1.25
+    np.savez_compressed(path, height_mm=height, confirmed=np.isfinite(height),
+                        xy_origin=[-3.5, -3.5], cell_mm=.5)
+    (synthetic / 'area.json').write_text(
+        json.dumps(dict(ref_position=[0, 0], area_mm=[3, 3])), encoding='utf-8',
+    )
+    identifier = 'scans/test/area/area.npz'
+    raw = client.get('/api/grid', params={'id': identifier}).json()
+    response = client.get('/api/grid', params={'id': identifier, 'part_only': True})
+    assert response.status_code == 200, response.text
+    part = response.json()
+    assert raw['z'][5][5] == -1.5
+    assert part['part']['floor_height_mm'] == pytest.approx(-1.5)
+    assert part['part']['floor_band_mm'] == .05
+    assert part['z'][6][7] == -1.25
+    assert part['z'][7][7] is None
+    assert part['z'][5][5] is None
+    assert part['z'][8][8] == -1.15
+    assert part['z'][10][10] == -1.25
+    assert part['origin'] == raw['origin'] and part['pitch'] == raw['pitch']
+
+
+def test_part_grid_removes_tilted_floor_with_outliers(client, synthetic):
+    yy, xx = np.indices((41, 41))
+    origin, pitch = [-10., -10.], .5
+    height = .15 * (xx * pitch + origin[0]) - .10 * (yy * pitch + origin[1])
+    height[:5, ::3] += 3.
+    np.savez_compressed(synthetic / 'area.npz', height_mm=height, confirmed=np.isfinite(height),
+                        xy_origin=origin, cell_mm=pitch)
+    (synthetic / 'area.json').write_text(json.dumps(
+        dict(ref_position=[0, 0], area_mm=[8, 8], table_reference="уровень пола вне области детали")),
+        encoding="utf-8")
+    response = client.get('/api/grid', params={'id': 'scans/test/area/area.npz', 'part_only': True})
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert height[12:29, 12:29].max() > .6
+    assert not np.any(result['state'])
+    np.testing.assert_allclose(result['part']['floor_plane'], [.15, -.10, 0.], atol=1e-8)
+
+
+def test_part_grid_and_export_keep_and_mark_ambiguous_floor(client, synthetic):
+    yy, xx = np.indices((41, 41))
+    roi = (np.abs(xx - 20) <= 8) & (np.abs(yy - 20) <= 8)
+    height = np.where(roi, 0., np.where((xx + yy) % 2, .08, -.08))
+    height[20, 20], height[21, 21], height[19, 19] = .18, .38, np.nan
+    np.savez_compressed(synthetic / 'area.npz', height_mm=height, confirmed=np.isfinite(height),
+                        xy_origin=[-10., -10.], cell_mm=.5)
+    (synthetic / 'area.json').write_text(
+        json.dumps(dict(ref_position=[0, 0], area_mm=[8, 8])), encoding="utf-8")
+    params = {'id': 'scans/test/area/area.npz', 'part_only': True}
+    response = client.get('/api/grid', params=params)
+    assert response.status_code == 200, response.text
+    part = response.json()
+    assert part['z'][20][20] == .18 and part['ambiguous_floor'][20][20]
+    assert part['z'][21][21] == .38 and not part['ambiguous_floor'][21][21]
+    assert part['z'][19][19] is None
+    export = Path(__file__).resolve().parents[1] / 'scripts' / 'height_replay' / 'export_part.py'
+    part_dir = synthetic.parent / 'part-only'
+    part_dir.mkdir()
+    subprocess.run([sys.executable, str(export), str(synthetic), str(part_dir)], check=True)
+    with np.load(part_dir / 'area.npz') as result:
+        np.testing.assert_array_equal(result['height_mm'], np.asarray(part['z'], dtype=float))
+        np.testing.assert_array_equal(result['confirmed'], np.asarray(part['state']) == 4)
+        np.testing.assert_array_equal(result['ambiguous_floor'], part['ambiguous_floor'])
+    params['id'] = 'scans/test/part-only/area.npz'
+    for filtered in (False, True):
+        response = client.get('/api/grid', params={**params, 'part_only': filtered})
+        assert response.status_code == 200, response.text
+        assert response.json()['ambiguous_floor'] == part['ambiguous_floor']
+    manual = synthetic.parent / 'manual'
+    manual.mkdir()
+    subprocess.run([sys.executable, str(export), str(synthetic), str(manual), '0.6'], check=True)
+    with np.load(manual / 'area.npz') as result:
+        assert not result['confirmed'].any()
+
+
+@pytest.mark.parametrize("line_support", [False, True])
+def test_part_grid_refuses_insufficient_floor_support(client, synthetic, line_support):
+    height = np.full((41, 41), np.nan)
+    height[20, 20] = .25
+    if line_support:
+        height[0] = 0.
+    np.savez_compressed(synthetic / 'area.npz', height_mm=height, confirmed=np.isfinite(height),
+                        xy_origin=[-10., -10.], cell_mm=.5)
+    (synthetic / 'area.json').write_text(
+        json.dumps(dict(ref_position=[0, 0], area_mm=[8, 8])), encoding="utf-8")
+    params = {'id': 'scans/test/area/area.npz'}
+    assert client.get('/api/grid', params=params).status_code == 200
+    response = client.get('/api/grid', params={**params, 'part_only': True})
+    assert response.status_code == 400
+    reason = "в двух направлениях" if line_support else "24 подтверждённых"
+    assert reason in response.json()['detail']
+
+
+def test_part_grid_opens_legacy_filtered_result_without_floor_support(client, synthetic):
+    np.savez_compressed(synthetic / 'area.npz', height_mm=[[.25, np.nan]],
+                        confirmed=[[True, False]], xy_origin=[0., 0.], cell_mm=.5)
+    (synthetic / 'area.json').write_text(
+        json.dumps(dict(confirmed_in_part=1, floor_cutoff_mm=.6)), encoding="utf-8")
+    response = client.get('/api/grid', params={'id': 'scans/test/area/area.npz', 'part_only': True})
+    assert response.status_code == 200, response.text
+    assert response.json()['z'] == [[.25, None]]
 
 
 def test_new_setup_can_measure_its_first_plane(tmp_path, monkeypatch):
@@ -208,6 +374,23 @@ def test_web_retains_core_acquisition_methods():
                  'go_selected', 'move', 'refine_mosaic_target', 'scan_focus_z', 'run_auto'):
         assert getattr(WebScanner, name) is getattr(PlaneScanner, name)
     assert set(ACTIONS) >= {'connect', 'axes', 'survey', 'plane', 'scan', 'heights', 'auto', 'focus_z'}
+
+
+def test_web_archive_area_uses_supplemental_consensus(tmp_path, monkeypatch):
+    from webapp import worker
+
+    frames, meta = [], {"height_settings": {"max_height": 20.0}}
+    ui = Mock()
+    monkeypatch.setattr(worker, 'ROOT', tmp_path)
+    monkeypatch.setattr(worker, 'resolve', lambda _: tmp_path / 'scan')
+    monkeypatch.setattr(worker, 'relative', lambda path: path.relative_to(tmp_path).as_posix())
+    with patch('measure_height.load_scan', return_value=(frames, meta)), patch('area_height.reconstruct') as reconstruct:
+        worker.offline({'action': 'area', 'id': 'scan'}, ui)
+
+    got_frames, got_meta, args, out = reconstruct.call_args.args
+    assert got_frames is frames and got_meta is meta
+    assert (args.fusion, args.supplemental_references, args.max_height) == ('robust', 4, 20.0)
+    ui.emit.assert_called_with('result', dict(kind='area', id=(out / 'area.npz').relative_to(tmp_path).as_posix()))
 
 
 def test_profile_uses_original_parser_defaults():

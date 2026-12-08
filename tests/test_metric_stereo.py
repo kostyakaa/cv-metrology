@@ -8,10 +8,13 @@ import numpy as np
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'z'))
 from epipolar_height import axes, bin_pair
+from dense_archive_height import depth_branches, directional_pairs, distributed_rays, select_rays
+from scripts.height_replay.register_archive import register
 from fit_stereo_axes import residual
 from network_height import adjacent_pairs, consensus, independent, local_peak, measure_pair
 from pair_geometry import Capture, triangulate_batch
 from pair_height import foreground_occlusions
+from pool_archive_pairs import reconcile
 
 
 def capture():
@@ -111,6 +114,49 @@ class GeometryTests(unittest.TestCase):
         self.assertIn(grid[0,12,16],z)
         self.assertIn(grid[5,12,16],points[:,0].astype(np.float32))
 
+    def test_dense_bin_keeps_a_real_ray_from_unique_majority(self):
+        c=capture()
+        def samples(z):
+            return np.array([[.01*i,0,h,.8,.3,.1,.15] for i,h in enumerate(z)])
+        points=samples([1.,1.02,1.08,1.09,7.,8.])
+        rays,competing=select_rays(c,points,3,10)
+        self.assertFalse(competing[12,16])
+        self.assertTrue(any(np.allclose(rays[12,16],sample) for sample in points[:4]))
+        rays,competing=select_rays(c,samples([1.,1.02,1.08,7.,7.01,7.02]),3,10)
+        self.assertTrue(competing[12,16])
+        self.assertTrue(np.isnan(rays[12,16]).all())
+
+    def test_directional_pairs_include_diagonals_and_remain_bipartite(self):
+        p=np.array([[x,y] for y in range(5) for x in range(5)],float)*12.96
+        x_pairs=directional_pairs(p,0)
+        self.assertIn((0,6),x_pairs)
+        self.assertIn((0,1),x_pairs)
+        self.assertNotIn((0,5),x_pairs)
+        self.assertIn((0,5),directional_pairs(p,1))
+
+    def test_native_candidate_sampling_covers_subcells_and_preserves_depth_branches(self):
+        c=capture()
+        samples=np.array([[x,y,z,.85,.2,.1,.15] for x,y,z in
+                          [(-.35,0,1.),(-.36,0,1.05),(.35,0,6.),(.32,.33,6.1),(.1,-.33,1.1)]])
+        points,cells=distributed_rays(c,samples,3,10,7)
+        assert len(points)==4 and (cells==[16,12]).all()
+        verified=np.column_stack((points,points[:,2],np.full((len(points),3),.15)))
+        branches=depth_branches(c,verified)[:,12,16,2]
+        assert branches.min()<2. and branches.max()>5.
+        assert set(branches).issubset(set(points[:,2].astype(np.float32)))
+
+    def test_archived_registration_is_rigid_and_validated_on_held_out_points(self):
+        rng=np.random.default_rng(42)
+        source=rng.uniform([0,-6],[70,6],(80,2))
+        angle=np.deg2rad(177)
+        rotation=np.array([[np.cos(angle),-np.sin(angle)],[np.sin(angle),np.cos(angle)]])
+        target=source@rotation.T+[265.,-81.]
+        target[1::11]+=[2.,4.]
+        got,t,delta,test=register(source,target)
+        np.testing.assert_allclose(got,rotation,atol=1e-10)
+        np.testing.assert_allclose(t,[265.,-81.],atol=1e-10)
+        self.assertGreater((delta[test]<.01).mean(),.8)
+
     def test_occluding_foreground_does_not_supply_evidence(self):
         c=capture();c.n=np.array([0.,0,1.]);c.V=np.eye(3)[:,:2]
         c.K=np.array([[80.,0,40],[0,80.,40],[0,0,1.]])
@@ -141,6 +187,13 @@ class GeometryTests(unittest.TestCase):
         p=[(0,1),(2,3),(4,5),(6,7),(8,9),(10,11)]
         self.assertFalse(solve([1,1.1,1.05,7,7.05,7.1],p)[-1].item())
         self.assertEqual(len(independent([(0,1),(0,3),(2,1)],[0,1,2])),2)
+
+    def test_pool_drops_a_conflicting_replay_of_the_same_pair(self):
+        state=(np.array([[2.,2.]]),np.ones((1,2)),np.zeros((1,2,2)),np.zeros((1,2),bool))
+        reconcile(state,(np.array([[2.1,7.]]),np.full((1,2),.2),np.ones((1,2,2))))
+        reconcile(state,(np.array([[2.05,2.1]]),np.full((1,2),.1),np.ones((1,2,2))))
+        np.testing.assert_array_equal(state[0],[[2.05,np.nan]])
+        np.testing.assert_array_equal(state[3],[[False,True]])
 
     def test_actual_positions_define_extended_pairs(self):
         p=np.array([[x,y] for y in range(5) for x in (range(4,-1,-1) if y%2 else range(5))],float)*11.664

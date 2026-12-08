@@ -401,8 +401,8 @@ def create_app(demo_only=False, controller=None):
         return data.describe(id, kind)
 
     @app.get('/api/grid')
-    def grid(id: str):
-        return data.grid_payload(data.resolve(id))
+    def grid(id: str, part_only: bool = False):
+        return data.grid_payload(data.resolve(id), part_only=part_only)
 
     @app.get('/api/point')
     def point(id: str, kind: str, x: int, y: int):

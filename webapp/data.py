@@ -3,7 +3,9 @@ import csv
 import io
 import json
 import math
+import os
 from pathlib import Path
+from zipfile import BadZipFile, ZipFile
 
 import cv2
 import numpy as np
@@ -11,9 +13,28 @@ import numpy as np
 from . import ROOT
 from common.registration import navigation_quality
 from scan_plane import load_mosaic, mosaic_selection
-from z.plot_3d_npz import knn_height_mask
+from z.part_mask import object_mask
+from z.plot_3d_npz import knn_height_mask, local_height_outliers
 
 DATA_ROOTS = {'scans', 'mosaics', 'calib', 'bench', 'artifacts'}
+ARCHIVE_ROOTS = ('mosaics', 'scans', 'bench', 'artifacts')
+NON_AREA_MARKERS = {'mosaic.json': 'mosaic', 'scan.json': 'scan', 'focus.json': 'focus',
+                    'replay.json': 'analysis'}
+AREA_FIELDS = {'height_mm.npy', 'confirmed.npy', 'xy_origin.npy', 'cell_mm.npy'}
+
+
+def archive_directory(name):
+    return not name.startswith('.') and name not in {'__pycache__', 'node_modules'}
+
+
+def is_height_archive(path):
+    if path.suffix.lower() != '.npz' or not path.is_file():
+        return False
+    try:
+        with ZipFile(path) as arrays:
+            return AREA_FIELDS.issubset(arrays.namelist())
+    except (OSError, BadZipFile):
+        return False
 
 
 def clean(value):
@@ -34,14 +55,16 @@ def clean(value):
 
 def resolve(name, root=None):
     root = ROOT if root is None else root
-    if not name or Path(name).is_absolute() or '\\' in name:
+    requested = Path(name)
+    if not name or requested.is_absolute() or requested.drive or '\\' in name or '..' in requested.parts:
         raise ValueError('Неверный путь результата')
     path = (root / name).resolve()
     try:
         rel = path.relative_to(root.resolve())
     except ValueError:
         raise ValueError('Путь вне проекта') from None
-    if not rel.parts or rel.parts[0] not in DATA_ROOTS or '..' in Path(name).parts:
+    if not rel.parts or (rel.parts[0] not in DATA_ROOTS and (
+            not all(map(archive_directory, rel.parts[:-1])) or not is_height_archive(path))):
         raise ValueError('Путь вне каталогов измерений')
     if not path.exists():
         raise FileNotFoundError(name)
@@ -56,15 +79,39 @@ def read_json(path):
     return json.loads(Path(path).read_text(encoding='utf-8'))
 
 
+def area_metadata(path):
+    report = path.parent / 'area.json'
+    if report.is_file() and report.resolve().parent == path.parent.resolve():
+        return read_json(report)
+    return {}
+
+
 def catalog():
     items = []
-    for base in ('mosaics', 'scans', 'bench', 'artifacts'):
-        for marker, kind in (('mosaic.json', 'mosaic'), ('scan.json', 'scan'), ('area.npz', 'area'), ('surfaces.npz', 'area'), ('focus.json', 'focus'), ('replay.json', 'analysis')):
-            for path in sorted((ROOT / base).rglob(marker), reverse=True):
-                if 'node_modules' in path.parts:
+    root = ROOT.resolve()
+    for folder, directories, filenames in os.walk(root):
+        base = Path(folder)
+        directories[:] = [name for name in directories if archive_directory(name)
+                          and (base / name).resolve().is_relative_to(root)]
+        top = next(iter(base.relative_to(root).parts), None)
+        for name in filenames:
+            path = base / name
+            if path.suffix.lower() == '.npz':
+                if not path.resolve().is_relative_to(root) or not is_height_archive(path):
                     continue
-                identifier = relative(path if kind == 'area' else path.parent)
-                items.append(dict(id=identifier, kind=kind, label=identifier))
+                identifier = relative(path)
+                try:
+                    stats = path.stat()
+                except FileNotFoundError:
+                    continue
+                items.append(dict(id=identifier, kind='area', label=identifier,
+                                  added_at=getattr(stats, 'st_birthtime', stats.st_mtime)))
+            elif top in ARCHIVE_ROOTS and name in NON_AREA_MARKERS and path.resolve().is_relative_to(root):
+                identifier = relative(base)
+                items.append(dict(id=identifier, kind=NON_AREA_MARKERS[name], label=identifier))
+    items.sort(key=lambda item: item['id'], reverse=True)
+    root_order = {name: index for index, name in enumerate(ARCHIVE_ROOTS)}
+    items.sort(key=lambda item: root_order.get(item['id'].split('/', 1)[0], len(root_order)))
     return items
 
 
@@ -126,10 +173,13 @@ def area_arrays(path):
         spread = src.get('spread_mm', np.full_like(height, np.nan)).copy()
         origin = src['xy_origin'].copy()
         pitch = float(src['cell_mm'])
+        ambiguous = src['ambiguous_floor'].astype(bool) if 'ambiguous_floor' in src else None
     if height.ndim != 2 or min(height.shape) == 0 or not np.isfinite(pitch) or pitch <= 0:
         raise ValueError('Неверная сетка карты высот')
+    if ambiguous is not None and ambiguous.shape != height.shape:
+        raise ValueError('Неверная сетка неоднозначной границы пола')
     return dict(height=height, confirmed=confirmed, filled=filled, model=model, votes=votes,
-                spread=spread, origin=origin, pitch=pitch)
+                spread=spread, origin=origin, pitch=pitch, ambiguous_floor=ambiguous)
 
 
 def area_point(path, x, y):
@@ -161,7 +211,7 @@ def describe(identifier, kind):
     if kind == 'area':
         a = area_arrays(p)
         z = a['height'][a['confirmed']]
-        meta = read_json(p.parent / 'area.json') if (p.parent / 'area.json').exists() else {}
+        meta = area_metadata(p)
         return clean(dict(kind=kind, id=identifier, width=a['height'].shape[1], height=a['height'].shape[0],
                          pitch=a['pitch'], origin=a['origin'], meta=meta,
                          minimum=z.min() if z.size else None, maximum=z.max() if z.size else None,
@@ -185,20 +235,51 @@ def describe(identifier, kind):
     raise ValueError('Неизвестный вид результата')
 
 
-def grid_payload(path):
+def grid_payload(path, part_only=False):
     a = area_arrays(path)
+    if part_only:
+        meta = area_metadata(path)
+        measured = a['height']
+        part, ambiguous, info = object_mask(measured, a['confirmed'], a['origin'], a['pitch'], meta,
+                                            saved_ambiguous=a['ambiguous_floor'])
+        heights = np.where(part, measured, np.nan)
+        z = measured[part]
+        limits = [z.min(), z.max()] if z.size else [None, None]
+        yy, xx = np.nonzero(part)
+        bounds = [xx.min(), xx.max(), yy.min(), yy.max()] if z.size else None
+        payload = dict(z=heights, state=np.where(part, 4, 0), limits_3d=limits,
+                       origin=a['origin'], pitch=a['pitch'], bounds=bounds, part=info)
+        if ambiguous.any():
+            payload['ambiguous_floor'] = ambiguous
+        return clean(payload)
     # Display full grid, never mix filled/uncertain samples with measured samples.
     state = np.zeros(a['height'].shape, np.uint8)
     state[a['votes'] == 1] = 1
     state[(a['votes'] >= 2) & ~a['confirmed']] = 2
     state[a['filled']] = 3
     state[a['confirmed']] = 4
+    ambiguous = None
+    if a['ambiguous_floor'] is not None:
+        ambiguous = a['ambiguous_floor'] & a['confirmed']
     kept = knn_height_mask(a['height'], a['confirmed'], a['pitch'])
+    local_outliers = local_height_outliers(a['height'], a['confirmed'])
+    if ambiguous is not None:
+        kept |= ambiguous
+        local_outliers &= ~ambiguous
     state_3d = np.where(kept | (state == 3), state, 0)
-    confirmed_3d = a['height'][state_3d == 4]
-    limits_3d = [confirmed_3d.min(), confirmed_3d.max()] if confirmed_3d.size else [None, None]
-    return clean(dict(z=a['height'], model=a['model'], state=state, state_3d=state_3d,
-                      limits_3d=limits_3d, origin=a['origin'], pitch=a['pitch']))
+    local_outliers &= ~a['filled']
+
+    def limits(mask):
+        z = a['height'][a['confirmed'] & mask]
+        return [z.min(), z.max()] if z.size else [None, None]
+
+    payload = dict(z=a['height'], model=a['model'], state=state, state_3d=state_3d,
+                   local_outliers=np.flatnonzero(local_outliers),
+                   limits_3d=limits(kept), limits_3d_local=limits(~local_outliers),
+                   limits_3d_combined=limits(kept & ~local_outliers), origin=a['origin'], pitch=a['pitch'])
+    if ambiguous is not None and ambiguous.any():
+        payload['ambiguous_floor'] = ambiguous
+    return clean(payload)
 
 
 def area_csv(path):

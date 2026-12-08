@@ -11,8 +11,8 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "z"))
-from measure_height import HeightTool, Abort, add_height_args
-from stereo import find_objects, plane_homography, plane_sweep
+from measure_height import HeightTool, Abort, ScanResult, add_height_args
+from stereo import find_objects, local_table, plane_homography, plane_sweep
 from survey_markers import add_survey_args
 
 
@@ -57,6 +57,109 @@ class PlanningTests(unittest.TestCase):
         t.expected = lambda: {}
         with self.assertRaises(Abort):
             t.plan_scan(np.array([140., 46]))
+
+
+class TableDatumTests(unittest.TestCase):
+    def setUp(self):
+        self.frames = [np.zeros((140, 140), np.float32) for _ in range(3)]
+        self.positions = [[-2., 0.], [1., 0.], [0., 0.]]
+        self.ref = 2
+        self.K = np.array([[200., 0., 70.], [0., 200., 70.], [0., 0., 1.]])
+        self.D = np.zeros(5)
+        self.V = np.eye(3)[:, :2]
+        self.normal = np.array([0., 0., 1.])
+        self.guess = (self.normal, 80., "уровень метки при k")
+        self.plane = (self.normal, 80.)
+        self.height = np.full((70, 70), 2., np.float32)
+        self.valid = np.ones_like(self.height, dtype=bool)
+
+    def args(self, *extra):
+        return add_height_args(argparse.ArgumentParser()).parse_args(
+            ["--no-fill", "--min-map-views", "2", *extra])
+
+    def scan(self, args, plane):
+        return ScanResult(self.frames, self.positions, self.ref, self.K, self.D, "pinhole",
+                          self.V, self.guess, plane, args, log=lambda _: None)
+
+    def test_part_covering_frame_uses_saved_datum_for_map_and_click(self):
+        with patch("measure_height.plane_sweep", return_value=(self.height, self.height, self.valid)):
+            scan = self.scan(self.args(), self.plane)
+        np.testing.assert_array_equal(scan.ht, self.height)
+        self.assertIn("сохранённая плоскость меток", scan.to_json()["ref_kind"])
+        with patch("measure_height.refine_point", return_value={"error": "test"}) as refine:
+            scan.measure((70, 70))
+        np.testing.assert_array_equal(refine.call_args.args[4], self.normal)
+        self.assertEqual(refine.call_args.args[5], 80.)
+
+    def test_fit_uses_only_measured_table_roi(self):
+        roi = np.s_[2:47, 2:52]
+        self.height[roi] = -.5
+        self.valid[2, 2] = False
+        self.height[2, 2] = 2.
+        with patch("measure_height.plane_sweep", return_value=(self.height, self.height, self.valid)):
+            scan = self.scan(self.args("--table-roi", "2", "2", "50", "45"), self.plane)
+        self.assertIn("ROI стола", scan.ref_kind)
+        self.assertAlmostEqual(scan.d_t, 80.5)
+        self.assertAlmostEqual(float(scan.ht[60, 60]), 2.5)
+        self.assertTrue(np.isnan(scan.ht[2, 2]))
+
+    def test_unusable_roi_falls_back_to_saved_plane_or_approximate_guess(self):
+        for plane in (self.plane, None):
+            with self.subTest(saved_plane=plane is not None):
+                with patch("measure_height.plane_sweep", return_value=(self.height, self.height, self.valid)):
+                    scan = self.scan(self.args("--table-roi", "0", "0", "10", "10"), plane)
+                np.testing.assert_array_equal(scan.ht, self.height)
+                report = scan.to_json()
+                self.assertIn("Недостаточно", " ".join(report["notes"]))
+                if plane is not None:
+                    self.assertIn("сохранённая плоскость меток", report["ref_kind"])
+                else:
+                    self.assertIn("приблизительн", report["ref_kind"])
+                    self.assertIn("уровень метки при k", report["ref_kind"])
+                    self.assertIn("не измерена", " ".join(report["notes"]))
+
+    def test_area_reuses_main_datum_and_honors_explicit_override(self):
+        from area_height import reconstruct
+
+        args = self.args("--area-mm", "8", "8", "--area-margin", "0", "--cell-mm", "1",
+                         "--references", "2")
+        meta = dict(ref_index=self.ref, positions=self.positions, V_cam=self.V, camera_matrix=self.K,
+                    dist_coeffs=self.D, model="pinhole", guess=dict(n=self.normal, d=80., kind=self.guess[2]),
+                    global_plane=dict(n=self.normal, d=80.))
+        override = dict(normal=self.normal, distance=81., table_reference="явная опора",
+                        ref_position=self.positions[self.ref])
+        with tempfile.TemporaryDirectory() as temp, patch(
+                "measure_height.plane_sweep", return_value=(self.height, self.height, self.valid)) as sweep:
+            root = Path(temp)
+            first = self.scan(args, self.plane)
+            reused = reconstruct(self.frames, meta, args, root / "reused", first_scan=first)
+            offline = reconstruct(self.frames, meta, args, root / "offline")
+            args.floor_zero = True
+            explicit = reconstruct(self.frames, meta, args, root / "explicit", datum_from=override)
+            args.floor_zero = False
+            np.testing.assert_array_equal(sweep.call_args_list[0].args[2], sweep.call_args_list[2].args[2])
+            self.assertEqual(reused["table_reference"], first.ref_kind)
+            self.assertEqual(offline["table_reference"], first.ref_kind)
+            self.assertAlmostEqual(offline["distance"], 80.)
+            self.assertEqual(explicit["table_reference"], "явная опора")
+            self.assertNotIn("floor_zero", explicit)
+            with (np.load(root / "reused" / "area.npz") as live_grid,
+                  np.load(root / "offline" / "area.npz") as offline_grid,
+                  np.load(root / "explicit" / "area.npz") as explicit_grid):
+                self.assertTrue(offline_grid["confirmed"].any())
+                np.testing.assert_array_equal(live_grid["confirmed"], offline_grid["confirmed"])
+                np.testing.assert_array_equal(live_grid["height_mm"], offline_grid["height_mm"])
+                np.testing.assert_allclose(offline_grid["height_mm"][offline_grid["confirmed"]], 2.)
+                np.testing.assert_allclose(explicit_grid["height_mm"][explicit_grid["confirmed"]], 3.)
+
+            self.height[2:47, 2:52] = -.5
+            args.table_roi = [[2, 2, 50, 45]]
+            with patch("measure_height.local_table", wraps=local_table) as fit:
+                roi_result = reconstruct(self.frames, meta, args, root / "roi")
+            fit.assert_called_once()
+            np.testing.assert_array_equal(fit.call_args.args[2], self.height == -.5)
+            self.assertIn("ROI стола", roi_result["table_reference"])
+            self.assertAlmostEqual(roi_result["distance"], 80.5)
 
 
 class ReconstructionTests(unittest.TestCase):
