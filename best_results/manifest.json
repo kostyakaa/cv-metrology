@@ -1,0 +1,112 @@
+{
+  "results": [
+    {
+      "scan": "scan_20261207-161800",
+      "confirmed_cells": 2461,
+      "filled_cells": 0,
+      "scope": "part-only",
+      "source": "artifacts/height-replay/subcell-review-20261208-152823-367/161800-exact-subcell",
+      "files": [
+        {
+          "path": "scan_20261207-161800/area.json",
+          "original": "artifacts/height-replay/subcell-review-20261208-152823-367/161800-exact-subcell/area.json",
+          "sha256": "69e1abe269c890e2f9734e864e6a6927bdb75364f56ec9a230d096a9688b27fc"
+        },
+        {
+          "path": "scan_20261207-161800/area.npz",
+          "original": "artifacts/height-replay/subcell-review-20261208-152823-367/161800-exact-subcell/area.npz",
+          "sha256": "3fa17c35169c03b4bb94e0fdcbb551706e4b36fd00012c02fbec4391189d3d07"
+        },
+        {
+          "path": "scan_20261207-161800/joint.csv",
+          "original": "artifacts/height-replay/subcell-review-20261208-152823-367/161800-exact-subcell/joint.csv",
+          "sha256": "a50bd2d486f9713f85b6782d07d5096c4667d5aa912ba8a33f9bfb4b5083290f"
+        },
+        {
+          "path": "scan_20261207-161800/161800-remaining-evidence.csv",
+          "original": "artifacts/height-replay/subcell-review-20261208-152823-367/161800-remaining-evidence.csv",
+          "sha256": "5d436b98d974f907957a263957c39dd9957a8bff88fded77c25d4b13cfdd7c5d"
+        },
+        {
+          "path": "scan_20261207-161800/161800-exact-subcell-manifest.json",
+          "original": "artifacts/height-replay/subcell-review-20261208-152823-367/161800-exact-subcell-manifest.json",
+          "sha256": "5d81894b5dd91784a6bfe0113498e9aa494cc070ab1a291bfee8ca465932f1bf"
+        }
+      ]
+    },
+    {
+      "scan": "scan_20261207-154636",
+      "confirmed_cells": 2464,
+      "filled_cells": 0,
+      "scope": "part-only",
+      "source": "artifacts/height-replay/subcell-review-20261208-152823-367/154636-exact-subcell",
+      "files": [
+        {
+          "path": "scan_20261207-154636/area.json",
+          "original": "artifacts/height-replay/subcell-review-20261208-152823-367/154636-exact-subcell/area.json",
+          "sha256": "6b08d74f2a9dbc136a3108f249202afe67488dd594768128e959138501e79c5c"
+        },
+        {
+          "path": "scan_20261207-154636/area.npz",
+          "original": "artifacts/height-replay/subcell-review-20261208-152823-367/154636-exact-subcell/area.npz",
+          "sha256": "433d3a290353dad89a7031dae64aafa271df101e097045a2048d00ad6a075a3b"
+        },
+        {
+          "path": "scan_20261207-154636/joint.csv",
+          "original": "artifacts/height-replay/subcell-review-20261208-152823-367/154636-exact-subcell/joint.csv",
+          "sha256": "272edd3277bc8793eb17ca317ab046bbcac3f55458eaf1ba4d15fc8270376145"
+        },
+        {
+          "path": "scan_20261207-154636/154636-remaining-evidence.csv",
+          "original": "artifacts/height-replay/subcell-review-20261208-152823-367/154636-remaining-evidence.csv",
+          "sha256": "49616e63715fe385ecf0d7d9564f201665ed280f606842553ad9f01a6450f5ba"
+        },
+        {
+          "path": "scan_20261207-154636/154636-exact-subcell-manifest.json",
+          "original": "artifacts/height-replay/subcell-review-20261208-152823-367/154636-exact-subcell-manifest.json",
+          "sha256": "8a195b8fd4656dfe7a588f155bf0dcc6543c0b057d5c9a4a9bd2fd11ffbb8132"
+        }
+      ]
+    },
+    {
+      "scan": "scan_20261130-185514",
+      "confirmed_cells": 1920,
+      "filled_cells": 0,
+      "scope": "whole grid, standalone rotated archive",
+      "source": "artifacts/height-replay/coverage-20261208-145117-930/185514-rotated-wide",
+      "files": [
+        {
+          "path": "scan_20261130-185514/area.json",
+          "original": "artifacts/height-replay/coverage-20261208-145117-930/185514-rotated-wide/area.json",
+          "sha256": "eb04e268f8326f899ac42e9fec92491015bb3ea5e6148f0320ddeae205920d39"
+        },
+        {
+          "path": "scan_20261130-185514/area.npz",
+          "original": "artifacts/height-replay/coverage-20261208-145117-930/185514-rotated-wide/area.npz",
+          "sha256": "8fd53bb6a3a9d8c4b0af2676713c9783eb3609ca41401b11eed7d868f47258ea"
+        },
+        {
+          "path": "scan_20261130-185514/coverage.png",
+          "original": "artifacts/height-replay/coverage-20261208-145117-930/185514-rotated-wide/coverage.png",
+          "sha256": "f2de71eb2ed4ba1f3b982d69b4c18a40741950cd2eb9a9e0c67c1a99240dacdc"
+        },
+        {
+          "path": "scan_20261130-185514/185514-to-161800-provisional.json",
+          "original": "artifacts/height-replay/coverage-20261208-145117-930/185514-to-161800-provisional.json",
+          "sha256": "f232a17342ffbc7e3291ebc5c62e085360dbcef7bf4c09c7bc58ebc0db0751a3"
+        }
+      ]
+    }
+  ],
+  "comparison": {
+    "path": "comparison-verified.json",
+    "original": "artifacts/height-replay/subcell-review-20261208-152823-367/comparison-verified.json",
+    "sha256": "5cf2cc467357ffb2a21751092106d2cd75edf81ec5c2b69b6f06a840ae10578d"
+  },
+  "snapshot": {
+    "path": "artifacts/height-replay-snapshot-20261208.zip",
+    "files": 1941,
+    "bytes": 248195593,
+    "sha256": "2b03e49a8b9e0ecceebeb805910f957fa9a79b331c59720be37217baf0f135d6"
+  }
+}

@@ -1,0 +1,67 @@
+{
+  "seconds": 203.74455879998277,
+  "references": [
+    12,
+    0,
+    20,
+    4,
+    24,
+    7,
+    17,
+    11,
+    13
+  ],
+  "cell_mm": 0.5,
+  "xy_origin_command_mm": [
+    88.721,
+    -58.991
+  ],
+  "ref_position": [
+    134.721,
+    -43.991
+  ],
+  "area_mm": [
+    78.0,
+    16.0
+  ],
+  "area_margin": 7.0,
+  "table_reference": "archived calibration",
+  "normal": [
+    7.646546434923913e-05,
+    -0.009564175991398027,
+    0.9999542592992133
+  ],
+  "distance": 83.67123273769694,
+  "view_selection": "diverse",
+  "map_views": 0,
+  "agreement_mm": 0.35,
+  "cells": 11285,
+  "match_metric": "gradient-census",
+  "observed": 3185,
+  "confirmed": 1920,
+  "conflicting": 440,
+  "fusion": "robust",
+  "baseline_confirmed": 1414,
+  "majority_confirmed": 172,
+  "reprojection_confirmed": 79,
+  "single": 825,
+  "rejected_observations": 375,
+  "supplemental_references": [
+    7,
+    17,
+    11,
+    13
+  ],
+  "supplemental_confirmed": 230,
+  "detail": {
+    "window": 7,
+    "bounds_command_offset_mm": [
+      -9.0,
+      -6.5,
+      9.0,
+      6.5
+    ],
+    "confirmed": 25
+  },
+  "requested_perimeter_band_coverage": 0.013297872340425532
+}

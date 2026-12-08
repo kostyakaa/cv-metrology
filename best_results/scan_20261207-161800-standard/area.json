@@ -1,0 +1,58 @@
+{
+  "source": "C:\\cv-metrology\\cv-metrology\\artifacts\\height-replay\\standard-20261208-155635-659\\scan_20261207-161800\\base\\area.npz",
+  "part_only": true,
+  "area_mm": [
+    74.5,
+    14.3
+  ],
+  "ref_position": [
+    137.653,
+    -39.264
+  ],
+  "table_reference": "уровень пола вне области детали",
+  "confirmed_in_part": 1839,
+  "removed_cells": 444,
+  "floor_plane": [
+    -0.004772548731152217,
+    -0.007539995131652272,
+    -0.008652431062069815
+  ],
+  "floor_sigma_mm": 0.12516650224253748,
+  "support_cells": 329,
+  "candidate_cells": 383,
+  "floor_height_mm": -0.008652431062069815,
+  "floor_band_mm": 0.12,
+  "floor_cutoff_mm": null,
+  "ambiguous_floor_cells": 36,
+  "replay": {
+    "mode": "standard",
+    "matching_thresholds": {
+      "peak_margin": 0.045,
+      "texture_ratio": 0.045,
+      "min_score": 0.5,
+      "min_texture": 2.0
+    },
+    "requested_supplemental_references": 4,
+    "datum": {
+      "source": "floor-zero",
+      "normal": [
+        0.00015426918033193768,
+        -0.008561744170299809,
+        0.9999633356967558
+      ],
+      "distance": 83.62148641835194,
+      "ref_position": [
+        137.653,
+        -39.264
+      ],
+      "table_reference": "уровень пола вне области детали"
+    },
+    "supplemental_references": [
+      7,
+      11,
+      17,
+      13
+    ],
+    "supplemental_confirmed": 369
+  }
+}

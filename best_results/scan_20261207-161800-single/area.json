@@ -1,0 +1,111 @@
+{
+  "source": "C:\\cv-metrology\\cv-metrology\\scans\\scan_20261207-161800",
+  "part_only": true,
+  "area_mm": [
+    74.5,
+    14.3
+  ],
+  "ref_position": [
+    137.653,
+    -39.264
+  ],
+  "table_reference": "уровень пола вне области детали",
+  "confirmed_in_part": 2130,
+  "removed_cells": 444,
+  "floor_plane": [
+    -0.004772548731152217,
+    -0.007539995131652272,
+    -0.008652431062069815
+  ],
+  "floor_sigma_mm": 0.12516650224253748,
+  "support_cells": 329,
+  "candidate_cells": 383,
+  "floor_height_mm": -0.008652431062069815,
+  "floor_band_mm": 0.12,
+  "floor_cutoff_mm": null,
+  "ambiguous_floor_cells": 37,
+  "confirmed": 2130,
+  "conflicting": 974,
+  "source_sha256": {
+    "scan.json": "89473e32cbb504d19bf015f22d00f849f3291e39b5d2e0ccd08801fc0d075c0f",
+    "frame_00.png": "176c3212a5eac6a5c7af70a70601c4cee757dba7a06e6c7ab196a794d0afe10f",
+    "frame_01.png": "dd3aa8719aafe41f38181b29d9a15b418e14ed69795d98002e5cc634f3d3ad4f",
+    "frame_02.png": "b9cbc305d8ca2d3c0edffc039d232460ef2de75a94fb4819f89ba8392fad6c87",
+    "frame_03.png": "381aee7b38f673fbd5a8adb2c7598fe3b8b707a4653b06390a9095708dfc5d78",
+    "frame_04.png": "4eb6bc623a6843a20959f6937584a5407e5c9c75282e138bd5beb90667007337",
+    "frame_05.png": "3f4fc2d49ad78e6567a7c6d54456827eaf60864b53c7d04cae28d1de56b4457c",
+    "frame_06.png": "06362cefcdf7aea7ff802758bd252f79d0fe820a44cec8960532c106575fe0ae",
+    "frame_07.png": "998106f41f9560c9f146647309ee1bd8c46bd7c61e3c2f808dae08242163d646",
+    "frame_08.png": "05c3d20626bf1288cb7f71aaa75f8e83716d6ccf966e2b6d2288a27ce8372da7",
+    "frame_09.png": "e83276ed67b46b25c7fb7d0947f22648cf589cfc20b77f440daefad420e9d27f",
+    "frame_10.png": "bd4c0b89c3a972bf1795f0622253eeedaaa1d7272c5e67f4bec7c9106262500c",
+    "frame_11.png": "460a586c1157cbb7946e6e626c95bf22c2cdac8727d3f733c6690ed857fc5bfe",
+    "frame_12.png": "c2d4c9b8863ba96dab1d7496fd58d235c3d9455c3fbea501c614490b4dafebdc",
+    "frame_13.png": "4e65ddc29a44aa685225d76426d2d05a7db3b39caf54c2309aaabde43835eccd",
+    "frame_14.png": "0be2e5203cc3f44c71760220be1edac1dffbc456926c4b15af6721428cbd228c",
+    "frame_15.png": "ad33f0656e645f109f7117db68d0f2221718aacde83ae2a137bbcde9d8e9a21b",
+    "frame_16.png": "c14a1d7137c1063813884e8804d45ef22fe10320108a348a6fab1698844ce9be",
+    "frame_17.png": "82bc254812d20a20a8159b249e677ffe1058fbc3ffa381eedb7af537214c985b",
+    "frame_18.png": "63a51e0756e0804ffa1d5afb0e8462820b326e8b011248251bdb62557486d701",
+    "frame_19.png": "02e967141ff31a86a51b5161a886d6f5b7efe58f6bd480462c04e5732a749653",
+    "frame_20.png": "07855938089724d01de03d9e78b2dd2185ab01bb12650e95f8aefe0438eeb017",
+    "frame_21.png": "189ce6c77451f97d4f9dd32dd360fde84670e5d7cbf7f025f592889a897b2b2a",
+    "frame_22.png": "54a32754ed4d49ba51896b97e81278fd8bd8aca20df64e3a008dea1920727320",
+    "frame_23.png": "c0dc9dabe3258142a8b91a355c992ffbc63b956e59f5b815fdee790f3047e22c",
+    "frame_24.png": "4baa914fe92ee56e5cad7403e33e12679d891faa7d6bb21a226b525ec06a1dcf"
+  },
+  "recovery": {
+    "added": 268,
+    "with_three_pairs": 12,
+    "with_four_or_more_pairs": 256,
+    "control_cells": 181,
+    "control_median_mm": 0.14452409744262695,
+    "control_within_tolerance": 0.8176795580110497,
+    "subcell_radius_mm": 0.21,
+    "mode": "single-archive",
+    "base_part": "C:\\cv-metrology\\cv-metrology\\artifacts\\height-replay\\one-scan-161800-20261208-161046-388\\part-before-recovery",
+    "nearby": "C:\\cv-metrology\\cv-metrology\\artifacts\\height-replay\\one-scan-161800-20261208-161046-388\\recovery\\nearby",
+    "pair_evidence": "C:\\cv-metrology\\cv-metrology\\artifacts\\height-replay\\one-scan-161800-20261208-161046-388\\recovery\\pooled"
+  },
+  "replay": {
+    "mode": "standard",
+    "matching_thresholds": {
+      "peak_margin": 0.045,
+      "texture_ratio": 0.045,
+      "min_score": 0.5,
+      "min_texture": 2.0
+    },
+    "requested_supplemental_references": 4,
+    "datum": {
+      "source": "floor-zero",
+      "normal": [
+        0.00015426918033193768,
+        -0.008561744170299809,
+        0.9999633356967558
+      ],
+      "distance": 83.62148641835194,
+      "ref_position": [
+        137.653,
+        -39.264
+      ],
+      "table_reference": "уровень пола вне области детали"
+    },
+    "supplemental_references": [
+      7,
+      11,
+      17,
+      13
+    ],
+    "supplemental_confirmed": 369,
+    "detail": {
+      "window": 7,
+      "bounds_command_offset_mm": [
+        -4.5,
+        -3.75,
+        5.5,
+        5.25
+      ],
+      "confirmed": 23
+    }
+  }
+}

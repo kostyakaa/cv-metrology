@@ -1,0 +1,28 @@
+{
+  "source": "scans\\scan_20261130-185514",
+  "target": "scans\\scan_20261207-161800",
+  "source_datum": "C:\\cv-metrology\\cv-metrology\\artifacts\\height-replay\\coverage-20261208-145117-930\\185514-calibration.json",
+  "target_datum": "artifacts\\height-replay\\review-20261208-141906-099\\161800-detail\\base-datum.json",
+  "rotation": [
+    [
+      -0.9999856064121403,
+      0.005365348874413284
+    ],
+    [
+      -0.005365348874413286,
+      -0.9999856064121402
+    ]
+  ],
+  "translation_mm": [
+    272.11934382148604,
+    -81.20908995606939
+  ],
+  "degrees": -179.69258667895255,
+  "control_height_mm": 1.6,
+  "reciprocal_matches": 50,
+  "image_inliers": 32,
+  "heldout": 8,
+  "heldout_median_mm": 0.047180721529441874,
+  "heldout_p95_mm": 0.07938512056250392,
+  "heldout_within_0_4_mm": 8
+}

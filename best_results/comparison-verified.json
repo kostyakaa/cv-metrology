@@ -1,0 +1,34 @@
+{
+  "161800": {
+    "path": "C:/cv-metrology/cv-metrology/artifacts/height-replay/subcell-review-20261208-152823-367/161800-exact-subcell",
+    "original": 2160,
+    "previous_max": 2443,
+    "confirmed": 2461,
+    "center_confirmed": 325,
+    "center_cells": 360,
+    "verified_last_stage": 1,
+    "previous_heights_unchanged": true,
+    "photo_footprint": 2063,
+    "confirmed_in_photo_footprint": 1998,
+    "photo_interior": 1508,
+    "confirmed_in_photo_interior": 1486,
+    "ambiguous_interior": 11,
+    "insufficient_interior": 11
+  },
+  "154636": {
+    "path": "C:/cv-metrology/cv-metrology/artifacts/height-replay/subcell-review-20261208-152823-367/154636-exact-subcell",
+    "original": 2159,
+    "previous_max": 2437,
+    "confirmed": 2464,
+    "center_confirmed": 303,
+    "center_cells": 360,
+    "verified_last_stage": 2,
+    "previous_heights_unchanged": true,
+    "photo_footprint": 2005,
+    "confirmed_in_photo_footprint": 1952,
+    "photo_interior": 1505,
+    "confirmed_in_photo_interior": 1486,
+    "ambiguous_interior": 5,
+    "insufficient_interior": 14
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "target": "artifacts/height-replay/subcell-review-20261208-152823-367/161800-exact-recovery",
+  "control": "artifacts/height-replay/review-20261208-141906-099/161800-final",
+  "pairs": [
+    {
+      "path": "C:/cv-metrology/cv-metrology/artifacts/height-replay/coverage-20261208-145117-930/161800-pooled-shadow",
+      "floor_from": "artifacts/height-replay/review-20261208-141906-099/161800-detail/base",
+      "alternative_depths": [
+        "C:/cv-metrology/cv-metrology/artifacts/height-replay/targeted-rays-20261208-151504-923/161800-focused-alternatives",
+        "C:/cv-metrology/cv-metrology/artifacts/height-replay/targeted-rays-20261208-151504-923/161800-distributed-7",
+        "C:/cv-metrology/cv-metrology/artifacts/height-replay/subcell-review-20261208-152823-367/161800-highpass"
+      ],
+      "target_plane_sweeps": [
+        "C:/cv-metrology/cv-metrology/artifacts/height-replay/subcell-review-20261208-152823-367/161800-rivals-sweep"
+      ]
+    },
+    {
+      "path": "C:/cv-metrology/cv-metrology/artifacts/height-replay/coverage-20261208-145117-930/154636-pooled-shadow",
+      "floor_from": "artifacts/height-replay/review-20261208-141906-099/154636-standard/base",
+      "alternative_depths": [
+        "C:/cv-metrology/cv-metrology/artifacts/height-replay/targeted-rays-20261208-151504-923/154636-focused-alternatives",
+        "C:/cv-metrology/cv-metrology/artifacts/height-replay/targeted-rays-20261208-151504-923/154636-distributed-7",
+        "C:/cv-metrology/cv-metrology/artifacts/height-replay/subcell-review-20261208-152823-367/154636-highpass"
+      ],
+      "target_plane_sweeps": [
+        "C:/cv-metrology/cv-metrology/artifacts/height-replay/subcell-review-20261208-152823-367/161800-rivals-sweep"
+      ]
+    },
+    {
+      "path": "C:/cv-metrology/cv-metrology/artifacts/height-replay/coverage-20261208-145117-930/185514-pooled-shadow",
+      "registration": "C:/cv-metrology/cv-metrology/artifacts/height-replay/coverage-20261208-145117-930/185514-to-161800-provisional.json",
+      "datum_correction_mm": -0.05871224403381348,
+      "alternative_depths": [
+        "C:/cv-metrology/cv-metrology/artifacts/height-replay/targeted-rays-20261208-151504-923/185514-focused-alternatives",
+        "C:/cv-metrology/cv-metrology/artifacts/height-replay/targeted-rays-20261208-151504-923/185514-distributed-7",
+        "C:/cv-metrology/cv-metrology/artifacts/height-replay/subcell-review-20261208-152823-367/185514-highpass"
+      ],
+      "target_plane_sweeps": [
+        "C:/cv-metrology/cv-metrology/artifacts/height-replay/subcell-review-20261208-152823-367/161800-rivals-sweep"
+      ]
+    }
+  ]
+}
