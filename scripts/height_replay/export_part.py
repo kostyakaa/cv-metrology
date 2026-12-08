@@ -13,6 +13,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("source", type=Path)
 parser.add_argument("output", type=Path)
 parser.add_argument("cutoff", nargs="?", type=float, help="Optional minimum height above the floor, in mm")
+parser.add_argument("--skip-unavailable", action="store_true", help="Write the reason when the part cannot be isolated")
 args = parser.parse_args()
 source, output = args.source, args.output
 if args.cutoff is not None and (not np.isfinite(args.cutoff) or args.cutoff < 0):
@@ -29,6 +30,10 @@ try:
     part, ambiguous, floor = object_mask(height, confirmed, origin, pitch, meta,
                                          args.cutoff, saved_ambiguous)
 except ValueError as error:
+    if args.skip_unavailable:
+        (output / "area.json").write_text(json.dumps({"status": "base-only", "reason": str(error)},
+                                                     ensure_ascii=False, indent=2), encoding="utf-8")
+        parser.exit(0, f"Не удалось отделить пол: {error}\n")
     parser.exit(1, f"Не удалось отделить пол: {error}\n")
 part_height = np.where(part, height, np.nan)
 np.savez_compressed(

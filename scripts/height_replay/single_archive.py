@@ -1,4 +1,4 @@
-"""Recover additional measured heights from the original views of scan 161800."""
+"""Recover additional measured heights from the original views of one scan."""
 
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
@@ -16,13 +16,18 @@ from scripts.height_replay.joint_archive_pairs import (
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SCAN_METADATA_SHA256 = "89473e32cbb504d19bf015f22d00f849f3291e39b5d2e0ccd08801fc0d075c0f"
+SCAN_METADATA_SHA256 = "65242440fe522f5ce2c4692afbfd03fe8525173b4b1b59ab86d3a27c722c9cdb"
 DETAIL_REGION = (0.5, 0.75, 10, 9)
 SUBCELL_RADIUS_MM = 0.21
 
 
+class InsufficientControls(ValueError):
+    pass
+
+
 def matches(scan):
-    return sha256((scan / "scan.json").read_bytes()).hexdigest() == SCAN_METADATA_SHA256
+    metadata = (scan / "scan.json").read_text(encoding="utf-8-sig")
+    return sha256(metadata.encode("utf-8")).hexdigest() == SCAN_METADATA_SHA256
 
 
 def recover_heights(base, meta, initial, part_meta, nearby, near_meta, observations, errors, offsets, pairs):
@@ -78,11 +83,11 @@ def recover_heights(base, meta, initial, part_meta, nearby, near_meta, observati
 
     errors_mm = np.asarray(controls)
     if errors_mm.size < 30:
-        raise ValueError(f"Недостаточно контрольных ячеек для восстановления высот: {errors_mm.size}")
+        raise InsufficientControls(f"Недостаточно контрольных ячеек для восстановления высот: {errors_mm.size}")
     median = float(np.median(errors_mm))
     within = float(np.mean(errors_mm <= tolerance))
     if median > tolerance / 2 or within < 0.70:
-        raise ValueError(f"Восстановление не прошло контроль высот: медиана {median:.3f} мм, в допуске {within:.1%}")
+        raise InsufficientControls(f"Восстановление не прошло контроль высот: медиана {median:.3f} мм, в допуске {within:.1%}")
 
     added = confirmed & ~measured
     ambiguous = initial["ambiguous_floor"] | (added & (height - floor <= 3 * part_meta["floor_sigma_mm"]))
@@ -101,24 +106,26 @@ def recover_heights(base, meta, initial, part_meta, nearby, near_meta, observati
     return arrays, report
 
 
-def reconstruct(scan, output, baseline_part, run, thresholds, supplemental):
+def reconstruct(scan, output, baseline_part, run, thresholds, supplemental, *, sweep):
     cv_dirs = output / "recovery"
     cv_dirs.mkdir()
     meta = json.loads((output / "base" / "area.json").read_text(encoding="utf-8"))
     datum = output / "base-datum.json"
     geometry = ("--area-mm", *meta["area_mm"], "--area-margin", meta["area_margin"],
                 "--cell-mm", meta["cell_mm"])
-    native = (scan, "--datum-from", datum, *geometry, "--below", 3, "--above", 10)
+    native = (scan, "--datum-from", datum, *geometry, "--below", sweep["below_mm"], "--above", sweep["max_height_mm"])
     nearby = cv_dirs / "nearby"
     network = cv_dirs / "network"
     distributed = cv_dirs / "distributed"
     focused = cv_dirs / "focused"
     highpass = cv_dirs / "highpass"
     matching = [arg for key, value in thresholds.items() for arg in ("--" + key.replace("_", "-"), value)]
+    references = ("--references", sweep["references"]) if "references" in sweep else ()
     passes = (
-        ("area_height.py", scan, "--datum-from", datum, "--fusion", "robust", "--cell-mm", meta["cell_mm"],
-         "--below", 3, "--max-height", 10, "--match-metric", "gradient-census", "--min-map-views", 2,
-         "--supplemental-references", supplemental, "--view-selection", "nearest", "--map-views", 8,
+        ("area_height.py", scan, "--datum-from", datum, "--fusion", "robust", *geometry,
+         "--below", sweep["below_mm"], "--max-height", sweep["max_height_mm"],
+         "--match-metric", sweep["match_metric"], "--min-map-views", sweep["min_map_views"],
+         "--supplemental-references", supplemental, *references, "--view-selection", "nearest", "--map-views", 8,
          *matching, "--out", nearby),
         ("network_height.py", *native, "--multiscale", "--extended", "--textured-ray", "--out", network),
         ("dense_archive_height.py", *native, "--direction", 0, "--window", 7,
@@ -160,7 +167,8 @@ def assemble(scan, output, baseline_part):
     np.savez_compressed(part / "area.npz", **arrays)
     report = dict(part_meta, confirmed_in_part=int(arrays["confirmed"].sum()), confirmed=int(arrays["confirmed"].sum()),
                   conflicting=int(arrays["conflict"].sum()), ambiguous_floor_cells=int(arrays["ambiguous_floor"].sum()),
-                  source=str(scan), source_sha256={"scan.json": SCAN_METADATA_SHA256, **frame_hashes},
+                  source=str(scan), source_sha256={"scan.json": sha256((scan / "scan.json").read_bytes()).hexdigest(),
+                                                   **frame_hashes},
                   recovery=dict(stats, mode="single-archive", base_part=str(baseline_part),
                                 nearby=str(nearby), pair_evidence=str(pool)))
     (part / "area.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")

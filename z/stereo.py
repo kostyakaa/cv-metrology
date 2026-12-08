@@ -137,7 +137,7 @@ def plane_homography(K, O, n, d):
 
 
 CENSUS_WEIGHT = 0.25
-MATCH_METRICS = ("zncc-census", "zncc-gradient", "gradient-census", "adaptive")
+MATCH_METRICS = ("zncc", "zncc-census", "zncc-gradient", "gradient-census", "adaptive")
 _CENSUS_NEIGHBORS = tuple((y, x) for y in range(3) for x in range(3) if (y, x) != (1, 1))
 _HAMMING = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
 
@@ -175,6 +175,8 @@ def _gradient_similarity(cross, energy_a, energy_b):
 
 
 def _match_score(metric, zncc, mismatch, gradient):
+    if metric == "zncc":
+        return np.clip(zncc, -1, 1)
     if metric == "zncc-census":
         return _blend_match(zncc, mismatch)
     if metric == "zncc-gradient":
@@ -278,14 +280,16 @@ def plane_sweep(ref, others, Os, K, n, d0, heights, ref_valid=None, others_valid
         visible = np.ones_like(texture)
     texture &= visible
     inv_sd = (1 / np.sqrt(np.maximum(vr, var_floor))).astype(np.float32)
-    ref_census = _census_codes(ref) if metric != "zncc-gradient" else None
+    ref_census = _census_codes(ref) if metric not in ("zncc", "zncc-gradient") else None
+    use_zncc = metric != "gradient-census"
+    use_gradient = metric not in ("zncc", "zncc-census")
     # Дескриптор добавляет по одному пикселю с каждой стороны окна агрегации.
     match_window = (win - 2, win - 2)
 
     def inner_box(img):
         return cv2.boxFilter(img, cv2.CV_32F, match_window, borderType=cv2.BORDER_REFLECT)
 
-    if metric != "zncc-census":
+    if use_gradient:
         ref_dx, ref_dy = _gradient(ref)
         ref_energy = inner_box(ref_dx * ref_dx + ref_dy * ref_dy)
     # Маска "окно целиком в данных" не зависит от уровня высоты - эрозия один раз на кадр, на уровне только
@@ -300,7 +304,12 @@ def plane_sweep(ref, others, Os, K, n, d0, heights, ref_valid=None, others_valid
     Kinv = np.linalg.inv(K)
     nl = len(heights)
     # гомографии (выход -> вход) для каждого уровня и кадра
-    Hs = [[K @ (np.eye(3) - np.outer(O, n) / (d0 - h)) @ Kinv for O in Os] for h in heights]
+    Hs = np.asarray([[K @ (np.eye(3) - np.outer(O, n) / (d0 - h)) @ Kinv for O in Os]
+                     for h in heights]).reshape(nl, len(Os), 3, 3)
+    bounds = np.asarray([cv2.boundingRect(mask) for mask in wins]).reshape(-1, 4)
+    starts = bounds[:, :2]
+    ends = starts + bounds[:, 2:] - 1
+    occupied = (bounds[:, 2:] > 0).all(axis=1)
     # Cubic intensity resampling reduces fractional-pixel smoothing bias in the ZNCC peak.
     photo_interp = cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP
     near = cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP
@@ -332,7 +341,16 @@ def plane_sweep(ref, others, Os, K, n, d0, heights, ref_valid=None, others_valid
         width = right - left
         sz = (width, rows)
         T = np.array([[1, 0, left], [0, 1, a], [0, 0, 1]], float)
-        Hb = [[H @ T for H in Hl] for Hl in Hs]
+        Hb = Hs @ T
+        corners = np.array([[x0, x1-1, x0, x1-1], [y0, y0, y1-1, y1-1], [1., 1., 1., 1.]])
+        projected = Hs @ corners
+        depth = projected[..., 2, :]
+        # With positive depth, the four corners bound a perspective warp. Keep a
+        # pixel of slack for nearest-neighbour rounding in the visibility mask.
+        with np.errstate(divide="ignore", invalid="ignore"):
+            xy = projected[..., :2, :] / depth[..., None, :]
+        outside = ((xy.max(axis=-1) < starts - 1) | (xy.min(axis=-1) > ends + 1)).any(axis=-1)
+        possible = occupied & ~((depth > 0).all(axis=-1) & outside)
         padded = np.s_[a:b, left:right]
         ref_s, mr_s, isd_s = ref[padded], mr[padded], inv_sd[padded]
         o, m_rows = y0 - a, y1 - y0
@@ -341,7 +359,10 @@ def plane_sweep(ref, others, Os, K, n, d0, heights, ref_valid=None, others_valid
         bi = np.full(bst.shape, -1, np.int32)
         sp, sb, sa = bst.copy(), bst.copy(), bst.copy()
         f32 = lambda: np.empty((rows, width), np.float32)  # noqa: E731
-        w, ok, ww2, rw, t1, t2, acc = f32(), np.empty((rows, width), np.uint8), f32(), f32(), f32(), f32(), f32()
+        w, t2, acc = f32(), f32(), f32()
+        ok = np.empty((rows, width), np.uint8)
+        if use_zncc:
+            ww2, rw, t1 = f32(), f32(), f32()
         count_type = np.uint8 if len(imgs) <= 255 else np.int32
         cnt = np.empty((rows, width), count_type)
         support = np.empty_like(cnt) if peak_margin else None
@@ -354,31 +375,36 @@ def plane_sweep(ref, others, Os, K, n, d0, heights, ref_valid=None, others_valid
             cnt[:] = 0
             if support is not None:
                 support[:] = 0
-            for img, m_win, H in zip(imgs, wins, Hb[i]):
+            for view in np.flatnonzero(possible[i]):
+                img, m_win, H = imgs[view], wins[view], Hb[i, view]
                 cv2.warpPerspective(img, H, sz, dst=w, flags=photo_interp)
                 cv2.warpPerspective(m_win, H, sz, dst=ok, flags=near)
-                np.multiply(w, w, out=ww2)
-                np.multiply(ref_s, w, out=rw)
-                mw, bww, brw = cv2.split(box(cv2.merge([w, ww2, rw])))  # box(w), box(w²), box(ref·w) - за проход
-                # vw = max(box(w²) - mw², min_std²): однотонное окно против текстурного - ncc ~ 0
-                np.multiply(mw, mw, out=t1)
-                np.subtract(bww, t1, out=t1)
-                np.maximum(t1, var_floor, out=t1)
-                np.sqrt(t1, out=t1)
-                np.multiply(mr_s, mw, out=t2)
-                np.subtract(brw, t2, out=t2)
-                np.multiply(t2, isd_s, out=t2)
-                np.divide(t2, t1, out=t2)
+                if use_zncc:
+                    np.multiply(w, w, out=ww2)
+                    np.multiply(ref_s, w, out=rw)
+                    mw, bww, brw = cv2.split(box(cv2.merge([w, ww2, rw])))  # box(w), box(w²), box(ref·w) - за проход
+                    # vw = max(box(w²) - mw², min_std²): однотонное окно против текстурного - ncc ~ 0
+                    np.multiply(mw, mw, out=t1)
+                    np.subtract(bww, t1, out=t1)
+                    np.maximum(t1, var_floor, out=t1)
+                    np.sqrt(t1, out=t1)
+                    np.multiply(mr_s, mw, out=t2)
+                    np.subtract(brw, t2, out=t2)
+                    np.multiply(t2, isd_s, out=t2)
+                    np.divide(t2, t1, out=t2)
                 mismatch = None
                 if ref_census is not None:
                     hamming = _HAMMING[ref_census[padded] ^ _census_codes(w)]
                     mismatch = inner_box(hamming) / len(_CENSUS_NEIGHBORS)
                 gradient = None
-                if metric != "zncc-census":
+                if use_gradient:
                     dx, dy = _gradient(w)
                     gradient = _gradient_similarity(inner_box(ref_dx[padded] * dx + ref_dy[padded] * dy),
                                                     ref_energy[padded], inner_box(dx * dx + dy * dy))
-                t2[:] = _match_score(metric, t2, mismatch, gradient)
+                if metric == "zncc":
+                    np.clip(t2, -1, 1, out=t2)
+                else:
+                    t2[:] = _match_score(metric, t2 if use_zncc else None, mismatch, gradient)
                 cv2.add(acc, t2, dst=acc, mask=ok)
                 cv2.add(cnt, 1, dst=cnt, mask=ok)
                 if support is not None:
@@ -558,9 +584,9 @@ def refine_point(ref, others, Os, K, n, d0, x, h_lo, h_hi, patch=31, step=0.01, 
     if min(tpl.shape) < 3:
         return {"error": "нужно окно не меньше 3×3 для Census"}
     template_bits = ([bits.astype(np.float32) for bits in _census_bits(tpl)]
-                     if metric != "zncc-gradient" else None)
+                     if metric not in ("zncc", "zncc-gradient") else None)
     template_gradients = (tuple(axis[1:-1, 1:-1].copy() for axis in _gradient(tpl))
-                          if metric != "zncc-census" else None)
+                          if metric not in ("zncc", "zncc-census") else None)
     if robust and texture_ratio:
         gx, gy = (cv2.Sobel(tpl,cv2.CV_32F,dx,dy,scale=.125) for dx,dy in ((1,0),(0,1)))
         xx, yy, xy = np.mean(gx*gx), np.mean(gy*gy), np.mean(gx*gy)

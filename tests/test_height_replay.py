@@ -1,4 +1,5 @@
 import argparse
+from hashlib import sha256
 import json
 from pathlib import Path
 import runpy
@@ -120,8 +121,10 @@ def replay_cli(tmp_path, monkeypatch):
 def test_wrapper_overrides_archived_thresholds_and_stamps_reports(
         replay_cli, monkeypatch, capsys, mode, thresholds):
     main, out = replay_cli
+    sweep = dict(match_metric="zncc", below_mm=18., max_height_mm=30., cell_mm=.5, min_map_views=4)
     if mode == "experimental-relaxed":
         monkeypatch.setattr(sys, "argv", [*sys.argv, "--experimental-relaxed"])
+        sweep = dict(match_metric="gradient-census", below_mm=3., max_height_mm=10., cell_mm=.5, min_map_views=2)
 
     def run(script, *args):
         if script.name == "area_height.py":
@@ -131,12 +134,14 @@ def test_wrapper_overrides_archived_thresholds_and_stamps_reports(
             parser.add_argument("folder")
             parser.add_argument("--out")
             parser.add_argument("--floor-zero", action="store_true")
+            parser.add_argument("--allow-floor-fallback", action="store_true")
             parser.add_argument("--fusion")
             parser.add_argument("--supplemental-references", type=int)
             effective = replay_args(parser, meta, list(map(str, args)))
             assert {key: getattr(effective, key) for key in thresholds} == thresholds
-            assert effective.match_metric == "gradient-census"
-            assert (effective.below, effective.max_height, effective.min_map_views) == (3, 10, 2)
+            assert effective.match_metric == sweep["match_metric"]
+            assert (effective.below, effective.max_height, effective.min_map_views) == (
+                sweep["below_mm"], sweep["max_height_mm"], sweep["min_map_views"])
             assert effective.supplemental_references == (4 if mode == "standard" else 0)
             (out / "base").mkdir()
             (out / "base" / "area.json").write_text(
@@ -151,7 +156,8 @@ def test_wrapper_overrides_archived_thresholds_and_stamps_reports(
     report = dict(mode=mode, matching_thresholds=thresholds,
                   requested_supplemental_references=4 if mode == "standard" else 0,
                   supplemental_references=[6, 8], supplemental_confirmed=3,
-                  datum=dict(source="floor-zero", **TEST_DATUM))
+                  datum=dict(source="floor-zero", **TEST_DATUM),
+                  sweep=sweep, sweep_source="archive-defaults" if mode == "standard" else "experimental")
     for folder in ("base", "part-only"):
         assert json.loads((out / folder / "area.json").read_text(encoding="utf-8"))["replay"] == report
     assert json.loads((out / "base-datum.json").read_text(encoding="utf-8")) == TEST_DATUM
@@ -180,16 +186,18 @@ def test_161800_wrapper_uses_only_the_selected_archive(replay_cli, monkeypatch):
             assert args[0] == scan
             assert tuple(args[args.index("--detail-region") + 1:][:4]) == single_archive.DETAIL_REGION
             (out / "base").mkdir()
-            report = dict(confirmed=1, **TEST_DATUM)
+            report = dict(confirmed=1, floor_zero={"floor_plane": [0., 0., 0.]}, **TEST_DATUM)
             (out / "base" / "area.json").write_text(json.dumps(report), encoding="utf-8")
         else:
             assert script.name == "export_part.py"
-            assert args == (out / "base", out / "part-before-recovery")
+            assert args == (out / "base", out / "part-before-recovery", "--skip-unavailable")
+            (args[1] / "area.json").write_text('{"confirmed_in_part": 1}', encoding="utf-8")
 
-    def recover(input_scan, output, baseline, runner, thresholds, supplemental):
+    def recover(input_scan, output, baseline, runner, thresholds, supplemental, *, sweep):
         assert input_scan == scan
         assert output == out and baseline == out / "part-before-recovery"
         assert runner is run and thresholds == STANDARD and supplemental == 4
+        assert sweep["max_height_mm"] == 10
         part = out / "part-only"
         part.mkdir()
         (part / "area.json").write_text('{"confirmed_in_part": 0}', encoding="utf-8")
@@ -199,6 +207,131 @@ def test_161800_wrapper_uses_only_the_selected_archive(replay_cli, monkeypatch):
     monkeypatch.setattr(single_archive, "reconstruct", recover)
     main()
     assert (out / "part-only" / "area.json").is_file()
+
+
+def test_wrapper_dry_run_and_batch_failure_keep_other_scans(replay_cli, tmp_path, monkeypatch, capsys):
+    main, out = replay_cli
+    source = tmp_path / "archives"
+    source.mkdir()
+    for name in ("03-last", "02-broken", "01-old"):
+        (source / name).mkdir()
+        (source / name / "scan.json").write_text("{}", encoding="utf-8")
+    options = ["--all", "--scans-dir", str(source), "--out", str(out)]
+    assert main([*options, "--dry-run"]) == 0
+    assert "01-old" in capsys.readouterr().out and not out.exists()
+
+    def replay(scan, output, settings):
+        assert output == out / scan.name
+        assert settings["run"]["allow_base_only"]
+        if scan.name == "02-broken":
+            raise ValueError("bad archive")
+        return {"status": "base-only", "confirmed": 5}
+
+    monkeypatch.setitem(main.__globals__, "run_archive", replay)
+    assert main(options) == 1
+    results = json.loads((out / "batch-summary.json").read_text(encoding="utf-8"))
+    assert [Path(row["scan"]).name for row in results] == ["01-old", "02-broken", "03-last"]
+    assert [row["status"] for row in results] == ["base-only", "failed", "base-only"]
+
+
+def test_wrapper_uses_toml_and_keeps_base_when_part_is_unavailable(replay_cli, tmp_path, monkeypatch):
+    main, out = replay_cli
+    config = tmp_path / "user.toml"
+    config.write_text('[run]\nscans_dir = "."\npreview = false\n[sweep]\ncell_mm = 0.75\nmatch_metric = "zncc-gradient"\n'
+                      'supplemental_references = 2\n[matching]\nmin_score = 0.6\n', encoding="utf-8")
+    seen = []
+
+    def run(script, *args):
+        seen.append(script.name)
+        if script.name == "area_height.py":
+            assert args[0] == tmp_path / "scan"
+            assert args[args.index("--cell-mm") + 1] == .75
+            assert args[args.index("--match-metric") + 1] == "zncc-gradient"
+            assert args[args.index("--supplemental-references") + 1] == 3
+            assert args[args.index("--min-score") + 1] == .6
+            assert "--allow-floor-fallback" in args
+            base = args[-1]
+            base.mkdir()
+            (base / "area.json").write_text(json.dumps(dict(confirmed=12, floor_zero_error="no ROI",
+                                                             **TEST_DATUM)), encoding="utf-8")
+        else:
+            assert args[-1] == "--skip-unavailable"
+            (args[1] / "area.json").write_text('{"status":"base-only","reason":"no ROI"}', encoding="utf-8")
+
+    monkeypatch.setitem(main.__globals__, "run", run)
+    assert main(["scan", "--config", str(config), "--out", str(out), "--supplemental-references", "3"]) == 0
+    assert seen == ["area_height.py", "export_part.py"]
+    report = json.loads((out / "part-only" / "area.json").read_text(encoding="utf-8"))
+    assert report["status"] == "base-only" and report["confirmed"] == 12
+    assert report["replay"]["datum"]["source"] == "archive"
+
+
+def test_archived_search_range_and_metric_are_used_with_explicit_overrides(replay_cli, tmp_path):
+    main, _ = replay_cli
+    scan = tmp_path / "scan"
+    settings = main.__globals__["load_settings"](None)
+    archive = dict(height_settings=dict(below=14., max_height=26., min_map_views=4,
+                                        match_metric="zncc-gradient", references=3, cell_mm=.8))
+    (scan / "scan.json").write_text(json.dumps(archive), encoding="utf-8")
+    resolve = main.__globals__["scan_sweep"]
+    sweep, source = resolve(scan, settings, False, False)
+    assert source == "archive"
+    assert (sweep["below_mm"], sweep["max_height_mm"], sweep["min_map_views"], sweep["references"],
+            sweep["cell_mm"], sweep["match_metric"]) == (14., 26., 4, 3, .8, "zncc-gradient")
+    settings["sweep"]["max_height_mm"] = 34.
+    assert resolve(scan, settings, False, False)[0]["max_height_mm"] == 34.
+    assert resolve(scan, settings, True, False)[0]["below_mm"] == 3.
+
+
+def test_saved_coverage_reports_new_and_lost_cells_on_the_same_grid(replay_cli, tmp_path):
+    main, _ = replay_cli
+    scan = tmp_path / "scan"
+    saved, result = scan / "area", tmp_path / "fresh"
+    saved.mkdir()
+    result.mkdir()
+    for folder, mask in ((saved, [[True, True, False, False]]), (result, [[True, False, True, True]])):
+        np.savez(folder / "area.npz", confirmed=mask, height_mm=np.where(mask, 20.5, np.nan),
+                 xy_origin=[0., 0.], cell_mm=.5)
+    report = main.__globals__["compare_to_saved_map"](scan, result)
+    assert report["status"] == "compared"
+    assert [report[key] for key in ("before", "after", "common", "added", "lost")] == [2, 3, 1, 2, 1]
+
+
+def test_archived_zncc_measures_a_high_surface_with_ambiguity_checks():
+    rng = np.random.default_rng(42)
+    ref = rng.uniform(30, 190, (48, 216)).astype(np.float32)
+    others = [np.roll(ref, -48, axis=1), np.roll(ref, 48, axis=1)]
+    K = np.array([[100., 0., 108.], [0., 100., 24.], [0., 0., 1.]])
+    translations = np.array([[28.56, 0., 0.], [-28.56, 0., 0.]])
+    for top in (10, 30):
+        z, _, valid = plane_sweep(ref, others, translations, K, np.array([0., 0., 1.]), 80.,
+                                  np.arange(-3, top + .01, .25), min_views=2, metric="zncc", workers=1,
+                                  peak_margin=.045, texture_ratio=.045, min_score=.5, min_std=2.)
+        core = np.s_[10:-10, 60:-60]
+        if top == 30:
+            assert valid[core].all()
+            np.testing.assert_allclose(z[core], 20.5, atol=.1)
+        else:
+            assert not valid[core].any()
+
+
+@pytest.mark.parametrize("metric", ["zncc", "gradient-census"])
+def test_sweep_ignores_a_view_without_valid_overlap(metric):
+    rng = np.random.default_rng(42)
+    ref = rng.uniform(30, 190, (44, 140)).astype(np.float32)
+    views = [np.roll(ref, -20, axis=1), np.roll(ref, 20, axis=1)]
+    offsets = [[14.4, 0., 0.], [-14.4, 0., 0.]]
+    K = np.array([[100., 0., 70.], [0., 100., 22.], [0., 0., 1.]])
+    visible = np.ones_like(ref, bool)
+    geometry = (K, np.array([0., 0., 1.]), 80., np.arange(-3, 10.01, .25))
+    settings = dict(metric=metric, min_views=2, workers=1, peak_margin=.045, texture_ratio=.045)
+    expected = plane_sweep(ref, views, offsets, *geometry, others_valid=[visible, visible], **settings)
+    assert expected[2].any()
+    for offset, mask in ((20., ~visible), (200., visible)):
+        actual = plane_sweep(ref, [*views, ref], [*offsets, [offset, 0., 0.]], *geometry,
+                             others_valid=[visible, visible, mask], **settings)
+        for wanted, result in zip(expected, actual):
+            np.testing.assert_array_equal(result, wanted)
 
 
 def test_single_archive_accepts_disjoint_rays_and_keeps_original_heights():
@@ -227,6 +360,14 @@ def test_single_archive_accepts_disjoint_rays_and_keeps_original_heights():
         indices = np.flatnonzero(arrays["recovery_pair_support"][:, 0, col])
         assert len({frame for i in indices for frame in pairs[i]}) == 2 * len(indices)
         assert arrays["height_mm"][0, col] == z[arrays["recovery_source"][0, col], 0, col]
+
+
+def test_recovery_profile_is_independent_of_checkout_line_endings(tmp_path, monkeypatch):
+    metadata = b'{\n  "positions": []\n}\n'
+    monkeypatch.setattr(single_archive, "SCAN_METADATA_SHA256", sha256(metadata).hexdigest())
+    for contents in (metadata, metadata.replace(b'\n', b'\r\n')):
+        (tmp_path / "scan.json").write_bytes(contents)
+        assert single_archive.matches(tmp_path)
 
 
 def test_supplemental_replay_preserves_primary_datum_and_heights(tmp_path, monkeypatch):

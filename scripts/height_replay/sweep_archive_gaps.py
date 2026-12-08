@@ -59,6 +59,19 @@ def competing_peaks(volume, levels):
                      np.where(has_first&distinct[second,columns],levels[second]+offset[second,columns],np.nan)))
 
 
+def shared_depth(scores, levels, independent_sets):
+    """Find a unique peak supported by several disjoint pairs before triangulating it."""
+    volumes=[]
+    for indices in independent_sets:
+        if len(indices)<3:
+            continue
+        top=np.sort(scores[indices],axis=0)[-3:].astype(np.float32)
+        volumes.append(np.where(top[0]>.53,top.mean(axis=0),-2.))
+    if not volumes:
+        return np.full(scores.shape[2],np.nan)
+    return depth_peak(np.max(volumes,axis=0),levels)
+
+
 def frame_samples(cap,world,levels,pairs):
     cameras=sorted(set(np.ravel(pairs)))
     images={i:cap.images[i].astype(np.float32) for i in cameras}
@@ -81,8 +94,9 @@ def frame_samples(cap,world,levels,pairs):
     return scores
 
 
-def run_capture(cap,item,target,xy,target_floor,levels,patch_mm,window,keep_rivals=False):
-    pairs=camera_pairs(cap.O)
+def run_capture(cap,item,target,xy,target_floor,levels,patch_mm,window,keep_rivals=False,
+                *, pairs=None, return_offsets=False, independent_sets=None):
+    pairs=camera_pairs(cap.O) if pairs is None else pairs
     rotation=translation=None
     bias=item.get("datum_correction_mm",0.)
     if item.get("registration"):
@@ -107,11 +121,20 @@ def run_capture(cap,item,target,xy,target_floor,levels,patch_mm,window,keep_riva
     z=np.full((len(pairs)*capacity,len(xy)),np.nan,np.float32)
     sigma=np.full_like(z,np.nan)
     proposed=np.full_like(z,np.nan)
+    offsets=np.full((*z.shape,2),np.nan,np.float32) if return_offsets else None
     for start in range(0,len(xy),256):
         run=slice(start,start+256)
         scores=frame_samples(cap,world[run],levels,pairs)
+        if independent_sets is not None:
+            shared=shared_depth(scores,levels,independent_sets)
+            column=np.arange(len(shared))
+            level=np.rint((np.nan_to_num(shared,nan=levels[0])-levels[0])/(levels[1]-levels[0])).astype(int)
         for i,pair in enumerate(pairs):
-            options=competing_peaks(scores[i],levels) if keep_rivals else (depth_peak(scores[i],levels),)
+            if independent_sets is not None:
+                at_shared=scores[i,level,column]
+                options=(np.where((at_shared>.62)&(at_shared>=scores[i].max(axis=0)-.12),shared,np.nan),)
+            else:
+                options=competing_peaks(scores[i],levels) if keep_rivals else (depth_peak(scores[i],levels),)
             for j,candidate in enumerate(options):
                 row=i*capacity+j
                 proposed[row,run]=candidate+target_floor[run]
@@ -127,7 +150,10 @@ def run_capture(cap,item,target,xy,target_floor,levels,patch_mm,window,keep_riva
                           &(shift<=target["cell_mm"]/2)&(actual==cells).all(axis=1)&(measured>.12))
                 z[row,run]=np.where(accepted,measured+target_floor[run],np.nan)
                 sigma[row,run]=np.where(accepted,sensitivity*np.maximum(.2,residual),np.nan)
-    return [pair for pair in pairs for _ in range(capacity)],z,sigma,proposed
+                if offsets is not None:
+                    offsets[row,run]=np.where(accepted[:,None],native-xy[run],np.nan)
+    result = ([pair for pair in pairs for _ in range(capacity)],z,sigma,proposed)
+    return (*result, offsets) if return_offsets else result
 
 
 def main(argv=None):

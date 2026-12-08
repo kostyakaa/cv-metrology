@@ -187,9 +187,12 @@ def reconstruct(frames, meta, args, out, first_scan=None, tick=None, datum_from=
     else:
         observed = [tile[0] for tile in tiles if tile[0].size]
         if not observed:
-            raise ValueError("Нет измеренных ячеек. Укажите область для отчёта о пустом скане")
-        low = np.min([p.min(axis=0) for p in observed], axis=0)
-        high = np.max([p.max(axis=0) for p in observed], axis=0)
+            if not getattr(args, 'allow_floor_fallback', False):
+                raise ValueError("Нет измеренных ячеек. Укажите область для отчёта о пустом скане")
+            low = high = np.zeros(2)
+        else:
+            low = np.min([p.min(axis=0) for p in observed], axis=0)
+            high = np.max([p.max(axis=0) for p in observed], axis=0)
     lo = np.floor(low / pitch).astype(int)
     w, h = np.ceil(high / pitch).astype(int) - lo + 1
     if int(w)*int(h)*len(refs) > 40_000_000:
@@ -219,16 +222,19 @@ def reconstruct(frames, meta, args, out, first_scan=None, tick=None, datum_from=
             layers[:count], points, cameras, np.asarray(offsets),
             normal, distance, args.agree_mm, height, confirmed)
         confirmed = method > 0
-    floor = None
+    floor = floor_error = None
     if datum_from is None and getattr(args, "floor_zero", False):
         # Keep the datum anchored to the primary reconstruction.
         try:
             floor = floor_offset(height, confirmed, lo, pitch, roi)
         except ValueError as error:
-            raise ValueError(f"Не удалось оценить уровень пола: {error}. Укажите опору через --datum-from.") from error
-        a, b, offset = floor["floor_plane"]
-        floor.update(previous_height_mm=offset, floor_plane=[a, b, 0.])
-        datum = FLOOR_REFERENCE
+            if not getattr(args, 'allow_floor_fallback', False):
+                raise ValueError(f"Не удалось оценить уровень пола: {error}. Укажите опору через --datum-from.") from error
+            floor_error = str(error)
+        else:
+            a, b, offset = floor["floor_plane"]
+            floor.update(previous_height_mm=offset, floor_plane=[a, b, 0.])
+            datum = FLOOR_REFERENCE
     if supplemental:
         add_supplemental_consensus(layers, count, args.agree_mm, height, method, support, rejected)
         confirmed = method > 0
@@ -268,6 +274,8 @@ def reconstruct(frames, meta, args, out, first_scan=None, tick=None, datum_from=
                   conflicting=int(((votes >= 2) & ~confirmed).sum()))
     if floor is not None:
         result["floor_zero"] = floor
+    if floor_error is not None:
+        result['floor_zero_error'] = floor_error
     if robust:
         result.update(fusion="robust", baseline_confirmed=int(old_confirmed.sum()),
                       majority_confirmed=int((method == 2).sum()), reprojection_confirmed=int((method == 3).sum()),
@@ -315,6 +323,8 @@ def main():
     parser.add_argument('--datum-from', type=Path, help='area.json с плоскостью сравниваемого скана')
     parser.add_argument('--floor-zero', action='store_true',
                         help='уточнить отсчёт по полу вне области детали, если не задан --datum-from')
+    parser.add_argument('--allow-floor-fallback', action='store_true',
+                        help='сохранить базовую карту с исходной опорой, если пол оценить невозможно')
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
     if args.out.exists():
